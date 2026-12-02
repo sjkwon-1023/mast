@@ -161,9 +161,16 @@ export function resetUi(): Promise<void> {
  *  포커스 중 비활성 워크스페이스)마다 부른다. 실패는 사유 문자열로 reject 되고
  *  호출측은 console 로만 남긴다 — 알림 하나가 UI 동작을 막지 않는다. 백엔드도 같은
  *  시도를 `%APPDATA%\app.mast.desktop\toast.log` 에 제목 대신 `logLabel` 로 한 줄
- *  남기므로, 실패가 조용히 사라지지는 않는다 (commands.rs notify_toast). */
-export function notifyToast(title: string, body: string, logLabel: string): Promise<void> {
-  return invoke<void>("notify_toast", { title, body, logLabel });
+ *  남기므로, 실패가 조용히 사라지지는 않는다 (commands.rs notify_toast).
+ *  `tab` 은 알림을 누르면 열 탭이다 — 클릭은 `onToastActivated` 로 돌아온다. */
+export function notifyToast(title: string, body: string, logLabel: string, tab: TabId): Promise<void> {
+  return invoke<void>("notify_toast", { title, body, logLabel, tab });
+}
+
+/** 토스트 클릭 구독 — Rust 가 메인 창을 앞으로 가져온 뒤 보내는 탭 ID 다. 탭으로 옮기고 포커스를 주는 일은
+ *  호출측(app/main.ts)이 `handleNotificationClick` 으로 한다. 실행 중인 같은 프로세스의 클릭만 온다. */
+export function onToastActivated(handler: (tab: TabId) => void): Promise<UnlistenFn> {
+  return listen<TabId>("toast-activated", (event) => handler(event.payload));
 }
 
 // --- UI 설정 (settings.json) --------------------------------------------------

@@ -2,7 +2,7 @@ import { IS_MAC } from "./platform";
 // macOS 가로채기: ⌘1–9 workspace, ⌘⌥방향키 pane, Ctrl(+Shift)+Tab 탭,
 // ⌘T 터미널, ⌘⇧B 폴더, ⌘D 자동 분할 / ⌘⇧D 세로 분할, ⌘N workspace,
 // ⌘⇧[ / ] 이전/다음 workspace, ⌘W 탭 닫기 / ⌘⇧W workspace 닫기,
-// ⌘⇧M 메모장 토글, ⌘+ / - / 0 확대·축소, F2(Fn+F2) 이름 바꾸기. ⌘C/V 편집, ⌘⇧R 새로고침, ⌘Q 종료는
+// ⌘⇧M 메모장 토글, ⌘⇧U 다음 대기 탭, ⌘+ / - / 0 확대·축소, F2(Fn+F2) 이름 바꾸기. ⌘C/V 편집, ⌘⇧R 새로고침, ⌘Q 종료는
 // 담당이 따로 있다. 터미널 안의 ⌘←/→/⌫ 줄 편집, ⌘K 지우기, Fn+↑/↓/←/→ 스크롤,
 // ⇧Fn+↑/↓ 는 아래 표의 macOS 행(features/terminal/view.ts 소유)이다. 목록에 없는
 // Ctrl/Option 조합은 계속 PTY 몫이다 (Option+←/→ 의 `ESC b`/`ESC f` 는
@@ -26,6 +26,7 @@ import { IS_MAC } from "./platform";
 // | `Ctrl+1`~`9` / `Alt+1`~`9` | 워크스페이스 전환 (사이드바 순서 1-based) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Alt+Shift+↑/↓/←/→` | pane 포커스 이동 (기하학적 인접). `Ctrl+Shift+방향키`는 가로채지 않는다 — 편집기의 단어 선택 몫 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 활성 pane 의 탭 순환 (다음/이전, 끝에서 순환) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
+// | `Alt+Shift+U` (macOS `⌘⇧U`; `Ctrl+Shift+U` 는 터미널 몫) | 다음 대기 탭으로 이동 — 터미널이 running 이고 needsInput 인 탭을 현재 위치 다음부터 원형으로 찾아 연다 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+W` / `Alt+Shift+W` | 활성 pane 의 활성 탭 닫기 (뷰어 탭 포함) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+T` / `Alt+Shift+T` | 활성 pane 에 새 터미널 탭 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+B` / `Alt+Shift+B` | 활성 pane 에 새 폴더 탐색 탭 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
@@ -135,7 +136,9 @@ export type KeyAction =
    *  두 표면의 기준값은 서로 다를 수 있다 (터미널 기본 13px · 뷰어 12px). */
   | { type: "zoomReset" }
   /** 오른쪽 메모장 서랍 토글 — snapshot 유무와 무관하게 키를 소비한다. */
-  | { type: "toggleNotepad" };
+  | { type: "toggleNotepad" }
+  /** 다음 대기 탭으로 이동 (`Alt+Shift+U` · `⌘⇧U`) — 후보 선택과 탭 열기는 글루(actions.ts) 몫이다. */
+  | { type: "nextNeedsInputTab" };
 
 const ARROW_DIRS: Record<string, PaneDirection | undefined> = {
   ArrowUp: "up",
@@ -220,6 +223,7 @@ function macKeyAction(spec: KeySpec): KeyAction | null {
     return !spec.shift && dir !== undefined ? { type: "focusPane", dir } : null;
   }
   const letter = spec.key.toLowerCase();
+  if (spec.shift && letter === "u") return { type: "nextNeedsInputTab" };
   for (const def of Object.values(MAC_KEYS)) {
     if (spec.shift === def.shift && (letter === def.letter || letter === def.shifted)) return def.action();
   }
@@ -346,6 +350,9 @@ function windowsKeyAction(spec: KeySpec): KeyAction | null {
     // 걸리지 않고 각자의 소유자에게 그대로 흘러간다.
     const letter = spec.key.toLowerCase();
     if (spec.alt && letter === "d") return { type: "splitPaneAuto" };
+    // 대기 탭 이동은 Alt+Shift 만이다. CTRL_SHIFT_KEYS 에 넣으면 Ctrl+Shift 별칭까지 붙으므로
+    // 여기서 alt 로 한정하고, Ctrl+Shift+U 는 터미널로 보낸다.
+    if (spec.alt && letter === "u") return { type: "nextNeedsInputTab" };
     if (spec.ctrl && letter === "d") return { type: "splitPane", direction: "vertical" };
     for (const def of Object.values(CTRL_SHIFT_KEYS)) {
       if (def.letter === letter || def.shifted === letter) return def.action();

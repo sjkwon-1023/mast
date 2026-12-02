@@ -197,6 +197,15 @@ describe("keyAction", () => {
     expect(keyAction(spec({ key: "M", ctrl: true, shift: true, isComposing: true }))).toBeNull();
   });
 
+  it("대기 탭 이동은 Alt+Shift+U 뿐이다 — Ctrl+Shift+U·Ctrl+Alt+Shift+U·조합 중·plain Alt+U 는 터미널 몫", () => {
+    expect(keyAction(spec({ key: "U", alt: true, shift: true }))).toEqual({ type: "nextNeedsInputTab" });
+    expect(keyAction(spec({ key: "u", alt: true, shift: true }))).toEqual({ type: "nextNeedsInputTab" });
+    expect(keyAction(spec({ key: "U", ctrl: true, shift: true }))).toBeNull();
+    expect(keyAction(spec({ key: "U", ctrl: true, alt: true, shift: true }))).toBeNull();
+    expect(keyAction(spec({ key: "U", alt: true, shift: true, isComposing: true }))).toBeNull();
+    expect(keyAction(spec({ key: "u", alt: true }))).toBeNull();
+  });
+
   it("Ctrl+Shift+C / Ctrl+Shift+V 는 절대 매칭되지 않는다 — 복사·붙여넣기 관례", () => {
     expect(keyAction(spec({ key: "C", ctrl: true, shift: true }))).toBeNull();
     expect(keyAction(spec({ key: "c", ctrl: true, shift: true }))).toBeNull();

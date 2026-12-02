@@ -537,8 +537,8 @@ fn forward_shortcut(event: NonNull<NSEvent>) -> *mut NSEvent {
     if !is_mast_shortcut(&key, cmd, ctrl, alt, shift) {
         return pass;
     }
-    // 반복 keydown 은 메모장 토글 키만 소비한다 — 서랍이 열렸다 닫히는 흔들림을 막는다.
-    if is_notepad_toggle_key(&key, cmd, ctrl, alt, shift) && event.isARepeat() {
+    // 반복 keydown 은 토글·대기 탭 이동 키만 소비한다 — 서랍의 흔들림과 탭 건너뛰기를 막는다.
+    if is_repeat_consumed_key(&key, cmd, ctrl, alt, shift) && event.isARepeat() {
         return std::ptr::null_mut();
     }
     let _ = ui.set_focus();
@@ -607,6 +607,7 @@ fn ansi_key(code: u16) -> Option<&'static str> {
         28 => "8",
         25 => "9",
         30 => "]",
+        32 => "u",
         33 => "[",
         37 => "l",
         45 => "n",
@@ -615,15 +616,15 @@ fn ansi_key(code: u16) -> Option<&'static str> {
     })
 }
 
-/// 반복 keydown 을 페이지로 넘기지 않고 소비만 하는 유일한 단축키 — 메모장 토글.
-/// `shared/keys.ts` 의 `⌘⇧M` 판정과 같은 조합이다.
-fn is_notepad_toggle_key(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) -> bool {
-    cmd && !ctrl && !alt && shift && key.eq_ignore_ascii_case("m")
+/// 반복 keydown 을 페이지로 넘기지 않고 소비만 하는 단축키 — 메모장 토글(`⌘⇧M`)과 대기 탭 이동(`⌘⇧U`).
+/// `shared/keys.ts` 의 같은 조합과 맞춘다.
+fn is_repeat_consumed_key(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) -> bool {
+    cmd && !ctrl && !alt && shift && (key.eq_ignore_ascii_case("m") || key.eq_ignore_ascii_case("u"))
 }
 
 /// `shared/keys.ts::macKeyAction` 이 가로채는 조합 중 페이지 밖을 다루는 것 — pane 안 탭
-/// 순환, pane 이동, 워크스페이스 전환, 분할과 `MAC_KEYS` 표. 확대(Cmd+=/-/0)는 페이지에
-/// 남긴다. 표를 바꾸면 여기도 함께 바꾼다.
+/// 순환, pane 이동, 워크스페이스 전환, 분할, 대기 탭 이동(`⌘⇧U`)과 `MAC_KEYS` 표. 확대(Cmd+=/-/0)는
+/// 페이지에 남긴다. 표를 바꾸면 여기도 함께 바꾼다.
 fn is_mast_shortcut(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) -> bool {
     if ctrl && !cmd && !alt {
         return key == "Tab";
@@ -636,7 +637,7 @@ fn is_mast_shortcut(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) ->
     }
     let key = key.to_lowercase();
     if shift {
-        matches!(key.as_str(), "b" | "[" | "{" | "]" | "}" | "w" | "d" | "m")
+        matches!(key.as_str(), "b" | "[" | "{" | "]" | "}" | "w" | "d" | "m" | "u")
     } else {
         matches!(key.as_str(), "w" | "t" | "n" | "d") || matches!(key.as_bytes(), [b'1'..=b'9'])
     }
@@ -660,19 +661,23 @@ mod tests {
         assert_eq!(ansi_key(33), Some("["));
         assert_eq!(ansi_key(37), Some("l"));
         assert_eq!(ansi_key(46), Some("m"));
+        assert_eq!(ansi_key(32), Some("u"));
         assert_eq!(ansi_key(12), None);
         assert_eq!(named_key(48), Some("Tab"));
     }
 
     #[test]
-    fn only_the_notepad_toggle_blocks_key_repeat() {
-        assert!(is_notepad_toggle_key("m", true, false, false, true));
-        assert!(is_notepad_toggle_key("M", true, false, false, true));
-        assert!(!is_notepad_toggle_key("m", true, false, false, false));
-        assert!(!is_notepad_toggle_key("m", false, true, false, true));
-        assert!(!is_notepad_toggle_key("m", true, false, true, true));
-        assert!(!is_notepad_toggle_key("d", true, false, false, true));
-        assert!(!is_notepad_toggle_key("ArrowLeft", true, false, true, false));
+    fn only_notepad_toggle_and_waiting_tab_block_key_repeat() {
+        assert!(is_repeat_consumed_key("m", true, false, false, true));
+        assert!(is_repeat_consumed_key("M", true, false, false, true));
+        assert!(is_repeat_consumed_key("u", true, false, false, true));
+        assert!(is_repeat_consumed_key("U", true, false, false, true));
+        assert!(!is_repeat_consumed_key("m", true, false, false, false));
+        assert!(!is_repeat_consumed_key("m", false, true, false, true));
+        assert!(!is_repeat_consumed_key("m", true, false, true, true));
+        assert!(!is_repeat_consumed_key("u", false, true, false, true));
+        assert!(!is_repeat_consumed_key("d", true, false, false, true));
+        assert!(!is_repeat_consumed_key("ArrowLeft", true, false, true, false));
     }
 
     #[test]
@@ -685,7 +690,10 @@ mod tests {
         assert!(is_mast_shortcut("{", true, false, false, true));
         assert!(is_mast_shortcut("ArrowLeft", true, false, true, false));
         assert!(is_mast_shortcut("M", true, false, false, true));
+        assert!(is_mast_shortcut("U", true, false, false, true));
 
+        assert!(!is_mast_shortcut("u", true, false, false, false));
+        assert!(!is_mast_shortcut("U", false, true, false, true));
         assert!(!is_mast_shortcut("c", true, false, false, false));
         assert!(!is_mast_shortcut("m", true, false, false, false));
         assert!(!is_mast_shortcut("v", true, false, false, false));

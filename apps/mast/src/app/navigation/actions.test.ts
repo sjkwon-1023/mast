@@ -2,8 +2,8 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import snapshotJson from "../../../../../fixtures/stage10-snapshot.json";
-import type { StateSnapshot } from "../../shared/types";
-import { installNavKeys, runNavAction } from "./actions";
+import type { CommandOutput, StateSnapshot } from "../../shared/types";
+import { handleNotificationClick, installNavKeys, revealTab, runNavAction } from "./actions";
 import type { NavigationContext } from "./actions";
 import {
   registerTerminalFontTarget,
@@ -22,7 +22,17 @@ function context(snapshot: StateSnapshot | null = null): NavigationContext {
     renameWorkspace: vi.fn(),
     closeWorkspace: vi.fn(),
     toggleNotepad: vi.fn(),
+    showNotice: vi.fn(),
   };
+}
+
+/** 모든 명령을 성공시키는 dispatch — null 은 실패라서 단계 중단 규칙을 보려면 기본 mock 을 쓴다. */
+function succeeding(): NavigationContext["dispatchUI"] {
+  return vi.fn(async (): Promise<CommandOutput | null> => ({ type: "done" }));
+}
+
+function fixture(): StateSnapshot {
+  return structuredClone(snapshotJson) as unknown as StateSnapshot;
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -351,5 +361,158 @@ describe("navigation wiring", () => {
       window.removeEventListener("keydown", listener, { capture: true });
       terminal.remove();
     }
+  });
+});
+
+describe("대기 탭 이동 (Alt+Shift+U)", () => {
+  it("다른 워크스페이스·다른 pane 의 대기 탭이면 탭 활성화·pane 포커스·전환을 이 순서로 보낸다", async () => {
+    const snapshot = fixture();
+    const backend = snapshot.state.workspaces[1];
+    const waiting = backend.panes["11"].tabs[1];
+    backend.panes["12"] = {
+      id: 12,
+      activeTab: 17,
+      tabs: [{ ...waiting, id: 17, agentStatus: "idle" }, { ...waiting, id: 16 }],
+    };
+    const host = { ...context(snapshot), dispatchUI: succeeding() };
+    await revealTab(host, 16);
+    expect(host.dispatchUI).toHaveBeenCalledTimes(3);
+    expect(host.dispatchUI).toHaveBeenNthCalledWith(1, { type: "activateTab", tab: 16 });
+    expect(host.dispatchUI).toHaveBeenNthCalledWith(2, { type: "focusPane", pane: 12 });
+    expect(host.dispatchUI).toHaveBeenNthCalledWith(3, { type: "switchWorkspace", workspace: 10 });
+  });
+
+  it("같은 pane 의 배경 탭이면 탭 활성화만 보낸다", async () => {
+    const host = { ...context(fixture()), dispatchUI: succeeding() };
+    await revealTab(host, 5);
+    expect(host.dispatchUI).toHaveBeenCalledOnce();
+    expect(host.dispatchUI).toHaveBeenCalledWith({ type: "activateTab", tab: 5 });
+  });
+
+  it("한 단계가 실패하면(null) 뒤 명령은 보내지 않는다", async () => {
+    const host = context(fixture());
+    await revealTab(host, 15);
+    expect(host.dispatchUI).toHaveBeenCalledOnce();
+    expect(host.dispatchUI).toHaveBeenCalledWith({ type: "activateTab", tab: 15 });
+  });
+
+  it("스냅샷에 없는 탭 ID 로 부르면 아무 명령도 보내지 않는다", async () => {
+    const host = context(fixture());
+    await revealTab(host, 999);
+    expect(host.dispatchUI).not.toHaveBeenCalled();
+  });
+
+  it("대기 탭이 없으면 상태 줄 문구만 보이고 모델 명령은 보내지 않는다", () => {
+    const snapshot = fixture();
+    snapshot.state.workspaces[1].panes["11"].tabs[1].agentStatus = "idle";
+    const host = context(snapshot);
+    runNavAction(host, { type: "nextNeedsInputTab" });
+    expect(host.showNotice).toHaveBeenCalledWith("No tabs need input");
+    expect(host.dispatchUI).not.toHaveBeenCalled();
+  });
+
+  it("현재 탭이 유일한 대기 탭이면 아무 일도 하지 않는다 — 안내도 띄우지 않는다", () => {
+    const snapshot = fixture();
+    snapshot.state.workspaces[1].panes["11"].tabs[1].agentStatus = "idle";
+    snapshot.state.workspaces[0].panes["2"].tabs[0].agentStatus = "needsInput";
+    const host = context(snapshot);
+    runNavAction(host, { type: "nextNeedsInputTab" });
+    expect(host.dispatchUI).not.toHaveBeenCalled();
+    expect(host.showNotice).not.toHaveBeenCalled();
+  });
+
+  it("Alt+Shift+U 와 ⌘⇧U 는 대기 탭으로 이동하고, 반복 keydown 은 소비만 하고 다시 이동하지 않는다", async () => {
+    const platforms = [
+      { mac: false, modifier: { altKey: true } },
+      { mac: true, modifier: { metaKey: true } },
+    ];
+    for (const { mac, modifier } of platforms) {
+      const add = vi.spyOn(window, "addEventListener");
+      const host = { ...context(fixture()), dispatchUI: succeeding() };
+      installNavKeys(host, mac);
+      const call = add.mock.calls.find(([type]) => type === "keydown")!;
+      add.mockRestore();
+      const listener = call[1] as EventListener;
+      const terminal = document.createElement("div");
+      document.body.append(terminal);
+      try {
+        const repeat = new KeyboardEvent("keydown", {
+          key: "U",
+          shiftKey: true,
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+          ...modifier,
+        });
+        terminal.dispatchEvent(repeat);
+        expect(repeat.defaultPrevented).toBe(true);
+        expect(host.dispatchUI).not.toHaveBeenCalled();
+
+        const press = new KeyboardEvent("keydown", {
+          key: "U",
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+          ...modifier,
+        });
+        terminal.dispatchEvent(press);
+        expect(press.defaultPrevented).toBe(true);
+        // 단계는 앞 명령의 응답을 기다린 뒤 보낸다.
+        await vi.waitFor(() => expect(host.dispatchUI).toHaveBeenCalledTimes(2));
+        expect(host.dispatchUI).toHaveBeenNthCalledWith(1, { type: "activateTab", tab: 15 });
+        expect(host.dispatchUI).toHaveBeenNthCalledWith(2, { type: "switchWorkspace", workspace: 10 });
+      } finally {
+        window.removeEventListener("keydown", listener, { capture: true });
+        terminal.remove();
+      }
+    }
+  });
+});
+
+describe("알림 클릭 (handleNotificationClick)", () => {
+  afterEach(() => document.body.replaceChildren());
+
+  function focusedKeepFocusInput(): HTMLInputElement {
+    const input = document.createElement("input");
+    input.dataset.keepFocus = "";
+    document.body.append(input);
+    input.focus();
+    // 사전 조건 — 포커스가 실제로 잡혀야 뒤의 "포커스를 놓았다" 검사가 의미를 가진다.
+    expect(document.activeElement).toBe(input);
+    return input;
+  }
+
+  it("이미 보이는 탭이면 명령 없이 보호 입력의 포커스를 놓고 그 탭에 포커스를 요청한다", async () => {
+    const input = focusedKeepFocusInput();
+    const host = { ...context(fixture()), dispatchUI: succeeding() };
+    const requestFocus = vi.fn();
+    await handleNotificationClick(host, 4, requestFocus);
+    expect(host.dispatchUI).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(input);
+    expect(requestFocus).toHaveBeenCalledOnce();
+    expect(requestFocus).toHaveBeenCalledWith({ kind: "tab", tab: 4 });
+  });
+
+  it("다른 워크스페이스의 탭이면 명령을 순서대로 보내고 그 탭에 포커스를 요청한다", async () => {
+    const input = focusedKeepFocusInput();
+    const host = { ...context(fixture()), dispatchUI: succeeding() };
+    const requestFocus = vi.fn();
+    await handleNotificationClick(host, 15, requestFocus);
+    expect(host.dispatchUI).toHaveBeenCalledTimes(2);
+    expect(host.dispatchUI).toHaveBeenNthCalledWith(1, { type: "activateTab", tab: 15 });
+    expect(host.dispatchUI).toHaveBeenNthCalledWith(2, { type: "switchWorkspace", workspace: 10 });
+    expect(document.activeElement).not.toBe(input);
+    expect(requestFocus).toHaveBeenCalledOnce();
+    expect(requestFocus).toHaveBeenCalledWith({ kind: "tab", tab: 15 });
+  });
+
+  it("스냅샷에 없는 탭이면 아무것도 건드리지 않는다 — 명령·포커스 이동·포커스 요청 모두 없다", async () => {
+    const input = focusedKeepFocusInput();
+    const host = { ...context(fixture()), dispatchUI: succeeding() };
+    const requestFocus = vi.fn();
+    await handleNotificationClick(host, 999, requestFocus);
+    expect(host.dispatchUI).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(requestFocus).not.toHaveBeenCalled();
   });
 });

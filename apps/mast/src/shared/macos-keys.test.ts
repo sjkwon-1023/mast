@@ -37,6 +37,14 @@ describe("native Mac shortcuts", () => {
     expect(shortcutLabel("toggleNotepad", true)).toBe("⌘⇧M");
     expect(shortcutBadge("toggleNotepad", true)).toBe("⇧M");
   });
+  it("moves to the next waiting tab on Cmd+Shift+U and leaves Cmd+U and Ctrl+Shift+U to their owners", () => {
+    expect(keyAction(key("U", { meta: true, shift: true }), true)).toEqual({ type: "nextNeedsInputTab" });
+    expect(keyAction(key("u", { meta: true, shift: true }), true)).toEqual({ type: "nextNeedsInputTab" });
+    expect(keyAction(key("u", { meta: true }), true)).toBeNull();
+    expect(keyAction(key("U", { ctrl: true, shift: true }), true)).toBeNull();
+    expect(keyAction(key("U", { meta: true, ctrl: true, shift: true }), true)).toBeNull();
+    expect(keyAction(key("U", { meta: true, shift: true, isComposing: true }), true)).toBeNull();
+  });
   it("maps the complete terminal/workspace/pane creation path", () => {
     for (const [value, extra, result] of [
       ["t", {}, { type: "newTab", kind: "terminal" }],

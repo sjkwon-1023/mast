@@ -956,6 +956,8 @@ const TOAST_LOG_MAX_BYTES: u64 = 64 * 1024;
 /// 타지 않고, 호출 빈도가 전이당 1회라 sync 커맨드로 둔다 (sync 커맨드는 메인
 /// 스레드에서 도는데, WinRT 호출에는 그게 오히려 안전하다 — 웹뷰가 이미 초기화해 둔
 /// COM 아파트가 그 스레드에 있다).
+///
+/// `tab` 은 토스트를 누르면 열 탭의 ID 다. 클릭 콜백은 [`on_toast_activated`] 가 받는다.
 #[cfg(windows)]
 #[tauri::command]
 pub fn notify_toast(
@@ -963,14 +965,68 @@ pub fn notify_toast(
     title: String,
     body: String,
     log_label: String,
+    tab: TabId,
 ) -> Result<(), String> {
+    let on_click = app.clone();
     let result = tauri_winrt_notification::Toast::new(crate::app_identity::APP_USER_MODEL_ID)
         .title(&title)
         .text1(&body)
+        .on_activated(move |_| {
+            on_toast_activated(&on_click, tab);
+            Ok(())
+        })
         .show()
         .map_err(|err| format!("cannot show the toast: {err}"));
     log_toast_attempt(&app, &log_label, &result);
     result
+}
+
+/// 토스트 클릭 이벤트 이름 — 프론트 `infrastructure/backend.ts` 의 `onToastActivated` 와 짝이다
+/// (payload: 탭 ID 숫자).
+#[cfg(windows)]
+const TOAST_ACTIVATED_EVENT: &str = "toast-activated";
+
+/// 토스트 클릭 — WinRT 가 부르는 콜백에서 실행된다. 메인 창을 앞으로 가져오고 메인 UI 웹뷰에
+/// 포커스를 준 뒤 탭 ID 를 메인 웹뷰에 보낸다. 탭으로 옮기는 일은 프런트가 `handleNotificationClick`
+/// 으로 한다. 모델 명령을 dispatch 하지 않으므로 Dispatcher lock 도 잡지 않는다. 창 조작은 메인 스레드에서 한다.
+///
+/// 콜백을 쥐고 있는 것은 WinRT 가 가진 토스트 객체뿐이고, 이 크레이트는 콜백을 쌓는 목록을
+/// 두지 않는다. 실패는 `winlog!` 로만 남기며 제목·본문은 넣지 않는다.
+#[cfg(windows)]
+fn on_toast_activated(app: &AppHandle, tab: TabId) {
+    use tauri::Emitter;
+
+    let handle = app.clone();
+    let queued = app.run_on_main_thread(move || {
+        // `get_webview_window` 는 브라우저 탭의 자식 웹뷰가 메인 창에 붙어 있으면 None 을 돌려준다.
+        match handle.get_window("main") {
+            Some(window) => {
+                let raised = window
+                    .show()
+                    .and_then(|()| window.unminimize())
+                    .and_then(|()| window.set_focus());
+                if let Err(err) = raised {
+                    winlog!("toast click: cannot bring the main window forward: {err}");
+                }
+            }
+            None => winlog!("toast click: main window not found"),
+        }
+        // 창 활성화는 마지막으로 포커스를 가졌던 웹뷰(브라우저 페이지일 수 있다)로 돌아가므로 메인 UI 로 되돌린다.
+        match handle.get_webview("main") {
+            Some(ui) => {
+                if let Err(err) = ui.set_focus() {
+                    winlog!("toast click: cannot focus the main webview: {err}");
+                }
+            }
+            None => winlog!("toast click: main webview not found"),
+        }
+        if let Err(err) = handle.emit_to("main", TOAST_ACTIVATED_EVENT, tab) {
+            winlog!("toast click: tab event emit failed (tab={}): {err}", tab.0);
+        }
+    });
+    if let Err(err) = queued {
+        winlog!("toast click: cannot reach the main thread: {err}");
+    }
 }
 
 /// unix(개발 실행)에는 띄울 WinRT 토스트가 없다 — 조용한 성공으로 가리지 않고
