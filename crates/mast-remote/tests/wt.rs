@@ -361,22 +361,7 @@ async fn connect_as_with(
     client_from(local, &h.hash()).connect(request).await
 }
 
-/// 소유 값만으로 CONNECT 를 걸어 `tokio::spawn` 에 넣을 수 있게 한 판 (거절 폭주 테스트).
-async fn connect_owned(
-    port: u16,
-    hash: [u8; 32],
-    origin: &'static str,
-    path: &'static str,
-) -> Result<Session, web_transport_quinn::ClientError> {
-    let url = url::Url::parse(&format!("https://127.0.0.1:{port}{path}")).unwrap();
-    let request = ConnectRequest::new(url).with_header(
-        HeaderName::from_static("origin"),
-        HeaderValue::from_str(origin).expect("origin header"),
-    );
-    client(&hash).connect(request).await
-}
-
-/// 로컬 주소까지 지정하되 소유 값만 쓰는 판 — 차단된 IP(127.0.0.2)의 재시도 폭주를
+/// 로컬 주소까지 지정하되 소유 값만 쓰는 판 — 다른 IP(127.0.0.2)의 거절·재시도 폭주를
 /// `tokio::spawn` 에 넣기 위한 것이다 ( [`connect_as`] 는 `&Harness` 를 빌린다).
 async fn connect_as_owned(
     local: &'static str,
@@ -1747,9 +1732,14 @@ async fn malformed_path_attempts_count_toward_the_rate_block() {
 #[tokio::test]
 async fn a_rejection_burst_does_not_delay_a_valid_pairing() {
     let mut h = Harness::new(TOKEN, default_timeouts());
+    // 폭주는 폰과 다른 IP 에서 온다. 같은 IP 면 폰의 연결이 IP별 미인증 상한(2)을 폭주와
+    // 다투다 QUIC 단계에서 거절될 수 있고, 그것은 이 테스트가 보려는 accept 루프의 굶김이 아니다.
+    // 네 건이면 IP별 상한을 넘긴다. 폭주 클라이언트의 조립은 이 테스트 스레드에서 아래 측정 구간
+    // 안에 돌고 병렬 실행에서 하나에 0.4초쯤 걸리므로, 수를 늘리면 서버가 아니라 그 비용을 잰다.
     let mut rejections = Vec::new();
-    for _ in 0..8 {
-        rejections.push(tokio::spawn(connect_owned(
+    for _ in 0..4 {
+        rejections.push(tokio::spawn(connect_as_owned(
+            "127.0.0.2:0",
             h.port(),
             h.hash(),
             "https://evil.example",
@@ -1757,8 +1747,8 @@ async fn a_rejection_burst_does_not_delay_a_valid_pairing() {
         )));
     }
 
-    // 여기서 보이는 것은 "거절 여덟 건을 순차로 기다리지 않았다"이지 엄밀한 지연 측정이
-    // 아니다. 거절 하나가 REJECT_GRACE(2초)를 다 쓰는 순차 처리라면 16초가 걸리므로
+    // 여기서 보이는 것은 "거절 네 건을 순차로 기다리지 않았다"이지 엄밀한 지연 측정이
+    // 아니다. 거절 하나가 REJECT_GRACE(2초)를 다 쓰는 순차 처리라면 8초가 걸리므로
     // 5초만으로도 구분되고, 부하 걸린 Windows/Linux CI 에서 2초는 흔들린다 (리뷰 지적).
     // 엄밀한 비차단성은 pending future 를 쓰는 `spawn_bounded_rejection` 단위 테스트가
     // 고정한다.
@@ -1898,10 +1888,12 @@ async fn stalled_quic_connections_share_the_global_limit_and_release_slots() {
     timeouts.auth = Duration::from_millis(700);
     let h = Harness::new(TOKEN, timeouts);
     let address = format!("127.0.0.1:{}", h.port()).parse().unwrap();
-    let mut endpoints = Vec::new();
+    // 클라이언트 조립은 첫 연결 전에 끝낸다. 병렬 실행에서는 조립 하나가 수백 ms 걸려,
+    // 연결 사이에 끼면 다섯 번째 연결보다 첫 슬롯의 마감(auth)이 먼저 온다.
+    let clients =
+        ["127.0.0.2:0", "127.0.0.3:0", "127.0.0.4:0"].map(|local| client_parts(local, &h.hash()));
     let mut connections = Vec::new();
-    for local in ["127.0.0.2:0", "127.0.0.3:0"] {
-        let (endpoint, config) = client_parts(local, &h.hash());
+    for (endpoint, config) in &clients[..2] {
         for _ in 0..2 {
             connections.push(
                 endpoint
@@ -1911,11 +1903,10 @@ async fn stalled_quic_connections_share_the_global_limit_and_release_slots() {
                     .unwrap(),
             );
         }
-        endpoints.push(endpoint);
     }
-    let (endpoint, config) = client_parts("127.0.0.4:0", &h.hash());
+    let (endpoint, config) = &clients[2];
     assert!(endpoint
-        .connect_with(config, address, "localhost")
+        .connect_with(config.clone(), address, "localhost")
         .unwrap()
         .await
         .is_err());
@@ -1959,8 +1950,11 @@ async fn remembered_pairing_has_a_fixed_expiry_even_while_connected() {
 #[tokio::test]
 async fn repeated_reconnections_release_connection_slots() {
     let mut timeouts = default_timeouts();
-    timeouts.idle = Duration::from_millis(100);
-    timeouts.wait = Duration::from_millis(500);
+    // 첫 인증은 대기 창(wait) 안에 끝나야 한다. 병렬 실행에서는 클라이언트 조립만 0.4초쯤 걸려
+    // 0.5초 창을 넘기곤 했다. 여덟 번의 유휴 종료(8 × idle)가 창보다 길어, 기억된 페어링이
+    // 대기 만료를 넘겨도 유지되는 경로는 그대로 지난다.
+    timeouts.idle = Duration::from_millis(300);
+    timeouts.wait = Duration::from_secs(2);
     let h = Harness::new(TOKEN, timeouts);
     for _ in 0..8 {
         let (_session, _send, mut recv) = authenticate(&h, TOKEN).await;
