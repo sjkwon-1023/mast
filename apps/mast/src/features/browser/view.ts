@@ -7,6 +7,17 @@ import { browserEnabled } from "./settings";
 
 interface Page { tab: number; url: string; title: string; loading: boolean; error: string | null }
 let nextOwner = 0;
+
+/** 주소창 입력에 스킴이 없으면 붙인다 — localhost 와 IP 는 http, 나머지는 https.
+ *  허용 여부는 정하지 않는다: 거부와 그 사유는 백엔드(`normalize_url`) 몫이고 상태 줄에 뜬다. */
+export function addressUrl(input: string): string {
+  const text = input.trim();
+  if (text === "" || /^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return text;
+  const host = text.split(/[/?#]/, 1)[0];
+  const local = /^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:]+\])(:\d+)?$/i.test(host);
+  return `${local ? "http" : "https"}://${text}`;
+}
+
 export class BrowserView implements ViewerView {
   readonly root = document.createElement("div");
   private readonly content = document.createElement("div");
@@ -36,6 +47,8 @@ export class BrowserView implements ViewerView {
     }
     const toolbar = document.createElement("form");
     toolbar.className = "browser-toolbar";
+    // type=url 의 기본 검증은 스킴 없는 입력(`google.com`)의 Enter 를 submit 없이 조용히 막는다.
+    toolbar.setAttribute("novalidate", "");
     this.address.type = "url";
     this.address.placeholder = "http://localhost:3000";
     this.address.setAttribute("aria-label", "Browser address");
@@ -50,9 +63,9 @@ export class BrowserView implements ViewerView {
     // 입력칸 하나뿐인 form 이라 Enter 가 submit 이 된다 — 별도 Go 버튼은 두지 않는다.
     toolbar.append(this.address);
     const external = document.createElement("button"); external.type = "button"; external.textContent = "↗"; external.title = "Open in external browser";
-    external.addEventListener("click", () => { void openUrl(this.address.value).catch(e => this.showError(e)); });
+    external.addEventListener("click", () => { void openUrl(addressUrl(this.address.value)).catch(e => this.showError(e)); });
     toolbar.append(external);
-    toolbar.addEventListener("submit", e => { e.preventDefault(); this.request("navigate", this.address.value); });
+    toolbar.addEventListener("submit", e => { e.preventDefault(); this.request("navigate", addressUrl(this.address.value)); });
     this.content.className = "browser-content";
     this.status.className = "browser-status";
     this.status.setAttribute("role", "status");

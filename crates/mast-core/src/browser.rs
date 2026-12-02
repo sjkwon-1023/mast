@@ -28,6 +28,7 @@ mod tests {
             "tauri://localhost",
             "https://user:secret@host",
             "https://",
+            "https://not a url",
         ] {
             assert!(normalize_url(input).is_err(), "{input}");
         }
