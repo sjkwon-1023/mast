@@ -3,8 +3,40 @@ import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 const api = vi.hoisted(() => ({invoke: vi.fn(), listen: vi.fn()}));
 vi.mock("@tauri-apps/api/core", () => ({invoke: api.invoke}));
 vi.mock("@tauri-apps/api/event", () => ({listen: api.listen}));
-import { BrowserView } from "./view";
+import { addressUrl, BrowserView } from "./view";
 import { applyBrowserSettings } from "./settings";
+
+describe("address bar", () => {
+  afterEach(() => document.body.replaceChildren());
+  it("adds http to localhost and IP addresses and https to other scheme-less input", () => {
+    expect(addressUrl("google.com")).toBe("https://google.com");
+    expect(addressUrl(" example.com/a?b=1 ")).toBe("https://example.com/a?b=1");
+    expect(addressUrl("localhost:3000")).toBe("http://localhost:3000");
+    expect(addressUrl("127.0.0.1:8765/x")).toBe("http://127.0.0.1:8765/x");
+    expect(addressUrl("[::1]:3000")).toBe("http://[::1]:3000");
+    expect(addressUrl("http://example.com")).toBe("http://example.com");
+    // 스킴이 있으면 그대로 넘긴다 — 거부는 백엔드가 한다.
+    expect(addressUrl("file:///etc/passwd")).toBe("file:///etc/passwd");
+    expect(addressUrl("")).toBe("");
+  });
+  it("navigates and opens externally with the completed address", async () => {
+    vi.clearAllMocks();
+    api.listen.mockResolvedValue(() => {});
+    api.invoke.mockResolvedValue(null);
+    applyBrowserSettings({browser: {enabled: true}});
+    const view = new BrowserView(document.body, 42, {type: "browser", url: ""});
+    try {
+      const form = view.root.querySelector("form")!;
+      // 기본 URL 검증이 켜져 있으면 스킴 없는 입력의 Enter 가 submit 에 닿지 않는다.
+      expect(form.hasAttribute("novalidate")).toBe(true);
+      view.root.querySelector("input")!.value = "google.com";
+      form.dispatchEvent(new Event("submit", {cancelable: true}));
+      await vi.waitFor(() => expect(api.invoke).toHaveBeenCalledWith("browser_request", {request: {action: "navigate", tab: 42, url: "https://google.com"}}));
+      view.root.querySelector<HTMLButtonElement>('button[title="Open in external browser"]')!.click();
+      expect(api.invoke).toHaveBeenCalledWith("open_url", {url: "https://google.com"});
+    } finally { view.dispose(); }
+  });
+});
 
 describe("disabled browser restoration", () => {
   beforeEach(() => { vi.clearAllMocks(); document.body.replaceChildren(); });
