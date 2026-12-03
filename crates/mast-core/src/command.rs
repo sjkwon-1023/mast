@@ -10,7 +10,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AppState, PaneId, SplitDirection, SplitId, SplitTree, TabId, WorkspaceId};
+use crate::model::{
+    AgentStatus, AppState, PaneId, SplitDirection, SplitId, SplitTree, TabId, WorkspaceId,
+};
 use crate::session::SessionId;
 
 mod audit;
@@ -443,6 +445,9 @@ pub struct TabInfo {
     pub kind: &'static str,
     /// `running` | `exited` (터미널) | `viewer` (프로세스가 없는 뷰어 탭).
     pub status: &'static str,
+    /// 탭의 에이전트 상태 — 모델 [`crate::model::AgentStatus`] 의 camelCase 이름
+    /// (`running` | `needsInput` | `idle`). 에이전트가 없는 탭도 모델 값 그대로다.
+    pub agent_status: AgentStatus,
 }
 
 /// [`Dispatcher::layout_for_session`] 의 응답 — 호출자 워크스페이스의 배치 조회.

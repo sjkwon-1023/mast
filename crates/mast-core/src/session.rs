@@ -1551,6 +1551,80 @@ mod tests {
         assert_eq!(modes.len(), MAX_TRACKED_DEC_MODES);
     }
 
+    /// `screen_since(None)` 은 읽기만 한다 — 흐름 통계와 PTY 크기가 그대로이고, 실제 셸의 출력이
+    /// 변환 함수로 줄이 된다 (`mast read` 의 경로와 같은 재료).
+    #[cfg(unix)]
+    mod read_snapshot {
+        use std::time::{Duration, Instant};
+
+        use crate::osc::OscEvent;
+        use crate::screen_text::last_screen_lines;
+        use crate::session::{Delivery, PtySession, SessionOptions, SessionSink, SpawnSpec};
+
+        struct NullSink;
+
+        impl SessionSink for NullSink {
+            fn on_output(&self, _offset: u64, _bytes: &[u8]) -> Delivery {
+                Delivery::Delivered
+            }
+            fn on_osc(&self, _event: &OscEvent) {}
+            fn on_exit(&self, _code: Option<u32>) {}
+        }
+
+        fn spawn_printing(script: &str) -> PtySession {
+            PtySession::spawn(
+                SpawnSpec {
+                    program: "sh".into(),
+                    args: vec!["-c".into(), format!("{script}; sleep 30")],
+                    cwd: None,
+                    cols: 80,
+                    rows: 24,
+                },
+                Box::new(NullSink),
+                SessionOptions::default(),
+            )
+            .expect("failed to spawn sh in pty")
+        }
+
+        /// 출력이 보관 창에 들어올 때까지 기다린다 (최대 5초).
+        fn wait_for_text(session: &PtySession, text: &str) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !session
+                .screen_since(None)
+                .bytes
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+            {
+                assert!(Instant::now() < deadline, "셸 출력이 보관 창에 오지 않았다: {text}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        #[test]
+        fn reading_the_screen_leaves_flow_stats_and_size_unchanged() {
+            let session = spawn_printing("printf 'line one\\nline two\\n'");
+            wait_for_text(&session, "line two");
+            let stats = session.stats();
+            let size = session.size();
+            let _ = session.screen_since(None);
+            assert_eq!(session.stats(), stats, "읽기가 흐름 상태를 바꾸었다");
+            assert_eq!(session.size(), size, "읽기가 PTY 크기를 바꾸었다");
+            session.kill();
+        }
+
+        #[test]
+        fn a_live_shell_screen_becomes_text_lines() {
+            let session = spawn_printing("printf 'line one\\nline two\\n'");
+            wait_for_text(&session, "line two");
+            let screen = session.screen_since(None);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let lines = last_screen_lines(&screen.bytes, screen.cols, screen.rows, 100, deadline)
+                .expect("a minute is enough for a test input");
+            assert_eq!(lines, ["line one", "line two"]);
+            session.kill();
+        }
+    }
+
     /// 모바일 크기 소유권의 **실패 분기** — 라이브 PTY 의 `master.resize` 실패
     /// (ioctl 오류)는 재현할 방법이 없어 [`PtySession::inject_resize_failure`] 하나로
     /// 주입한다. integration 테스트는 crate 밖이라 `cfg(test)` 주입점을 볼 수 없어

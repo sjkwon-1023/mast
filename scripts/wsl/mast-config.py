@@ -16,13 +16,14 @@ import tempfile
 MAX_BYTES = 1024 * 1024
 DEFAULT_PORT = 7331
 LANGUAGES = ["css", "html", "javascript", "json", "python", "rust", "toml", "typescript"]
-KEYS = {"autoResume", "fontFamily", "fontSize", "highlightLanguages", "log", "remote", "remote.port", "showTabIds", "theme", "browser", "browser.enabled", "browser.agentEval"}
+KEYS = {"autoResume", "fontFamily", "fontSize", "highlightLanguages", "log", "paneRead", "remote", "remote.port", "showTabIds", "theme", "browser", "browser.enabled", "browser.agentEval"}
 DEFAULTS = {
     "autoResume": False,
     "fontFamily": "terminal: Consolas, 'Cascadia Mono', monospace; viewers: monospace",
     "fontSize": "terminal: 13px; viewers: 12px",
     "highlightLanguages": LANGUAGES,
     "log": False,
+    "paneRead": False,
     "browser": {"enabled": True, "agentEval": True},
     "browser.enabled": True,
     "browser.agentEval": True,
@@ -43,6 +44,7 @@ HELP = """usage:
   mast config set autoResume <true|false>
   mast config set showTabIds <true|false>
   mast config set theme <dark|light>
+  mast config set paneRead <true|false>
   mast config set remote [true|false] [--port <1024-65535>]
   mast config set remote.port <1024-65535>
   mast config reset <key>              remove an override; reset remote disables it
@@ -54,7 +56,8 @@ showTabIds defaults to true; set it to false to hide the #id badges on tab title
 autoResume defaults to false; set it to true to turn on agent auto-resume. Applied after app restart.
 theme defaults to dark; light changes the app surface, terminal and shell start colors. Applied after app restart.
 In a terminal, set/reset theme also asks whether to switch the Claude Code and Antigravity CLI themes to match.
-Changes require a full mast restart, which ends running terminal processes.
+paneRead applies to every workspace. A read request (mast read) gets the other terminal tabs of its own workspace, and any program whose output reaches a tab can make one, not only an agent. Off by default. Turning it on asks for confirmation in a terminal and is refused otherwise. Applied to the next read request, no restart.
+Other changes require a full mast restart, which ends running terminal processes.
 Ctrl+Shift+R only reloads the window. No command restarts mast automatically.
 """
 
@@ -92,6 +95,8 @@ def validate(data):
         raise ValueError("showTabIds must be true or false")
     if data.get("autoResume") is not None and type(data["autoResume"]) is not bool:
         raise ValueError("autoResume must be true or false")
+    if data.get("paneRead") is not None and type(data["paneRead"]) is not bool:
+        raise ValueError("paneRead must be true or false")
     # 앱(Rust UiSettings)이 시작 때 다른 값을 거부하므로 저장도 같은 목록만 허용한다. null 은 미설정이다.
     if data.get("theme") is not None and data["theme"] not in ("dark", "light"):
         raise ValueError('theme must be "dark" or "light"')
@@ -208,7 +213,7 @@ def mutation(args):
         raise ValueError(f"set {key} requires exactly one value")
     text = values[0]
     value = (number(text) if key in ("fontSize", "remote.port") else
-             boolean(text) if key in ("log", "showTabIds", "macOptionIsMeta", "autoResume") else
+             boolean(text) if key in ("log", "showTabIds", "macOptionIsMeta", "autoResume", "paneRead") else
              parse(text) if key == "highlightLanguages" else text)
     # null은 파일에서는 미설정으로 읽지만, CLI는 reset으로 의도를 명시한다.
     if key == "highlightLanguages" and not isinstance(value, list):
@@ -379,6 +384,31 @@ def offer_agent_themes(target, ask):
         print("Running Claude Code switches at once, but mast's terminal colors change only after a full restart; they can differ until then.")
 
 
+PANE_READ_QUESTION = ("paneRead applies to every workspace. A read request reads the other terminal tabs of the workspace "
+                      "it comes from. Any program whose output reaches a tab can make that request: an agent, or a sequence "
+                      "carried by the output of cat on one file or of a remote shell. Turn it on? [y/N] ")
+PANE_READ_TERMINAL_ONLY = ("paneRead can only be turned on from a terminal: run 'mast config set paneRead true' "
+                           "yourself in a terminal. Nothing was changed.")
+
+
+def require_terminal_for_pane_read(args):
+    # 터미널 밖의 실행은 설정 파일을 찾기 전에 거부한다. 그래야 Windows 경로 해석 없이도 같은 답이 나온다.
+    if args == ["set", "paneRead", "true"] and not sys.stdin.isatty():
+        raise ValueError(PANE_READ_TERMINAL_ONLY)
+
+
+def confirm_pane_read(ask=None):
+    """paneRead 를 켜기 전에 터미널에서 묻는다. y·yes 만 동의다. 터미널이 아니면 묻지 않고 거부한다."""
+    reader = ask or (input if sys.stdin.isatty() else None)
+    if reader is None:
+        raise ValueError(PANE_READ_TERMINAL_ONLY)
+    try:
+        answer = reader(PANE_READ_QUESTION)
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    return answer.strip().lower() in ("y", "yes")
+
+
 def execute(args, path, ask=None):
     if args in (["--help"], ["-h"], ["help"]):
         print(HELP)
@@ -403,11 +433,17 @@ def execute(args, path, ask=None):
             print(HELP)
         return
     change = mutation(args)
+    if change[0] == "paneRead" and change[1] is True and not confirm_pane_read(ask):
+        print("paneRead was not changed.")
+        return
     update(path, change)
     print("Saved settings to " + json.dumps(str(path)))
     if change[0] in ("remote", "remote.port") and not change[2]:
         print(f"Phone access will use port {change[1]} after restart. Plain HTTP: use only a trusted LAN, never public internet exposure or port forwarding.")
-    print("Restart mast fully to apply changes. Restarting ends running terminal processes; finish or save work first. Ctrl+Shift+R is not enough. No restart was performed.")
+    if change[0] == "paneRead":
+        print("paneRead applies to the next read request; no restart is needed.")
+    else:
+        print("Restart mast fully to apply changes. Restarting ends running terminal processes; finish or save work first. Ctrl+Shift+R is not enough. No restart was performed.")
     if change[0] == "theme":
         offer_agent_themes("dark" if change[2] else change[1], ask)
 
@@ -446,6 +482,7 @@ def main():
                     raise ValueError("get accepts one optional known setting name")
             else:
                 mutation(args)
+        require_terminal_for_pane_read(args)
         if sys.platform == "darwin":
             path = Path(os.environ.get("MAST_CONFIG_PATH") or
                         Path.home() / "Library/Application Support/app.mast.desktop/settings.json")

@@ -3623,6 +3623,56 @@ confirmed, write what was seen instead of recording it as expected.
 16. **Ended tab record.** Open the record of a tab that ended under the other theme, and record its colors.
     This item is a record only; no expected result is given.
 
+### Unreleased — pane read field verification (ADR-0005 amendment 2026-12-03)
+
+Pending. Nothing below has been run on a device. Record the app build, the Windows version, the
+shell of the reading tab and of the target tab, and the `mast read` output as it was seen.
+
+1. **Off, then on, then off.** With `paneRead` unset, `mast read '#<id>'` fails with `disabled` and the
+   message says the user can run `mast config set paneRead true` in a terminal. Run that command in a
+   terminal tab: it asks `[y/N]`. Answer `y`, then read again in the same tab without restarting mast; it
+   should print lines. Run `mast config set paneRead false`, then read again at once; it should fail with
+   `disabled`.
+2. **Other workspace and self.** The id of a tab in another workspace gives `no_match`. The reading
+   tab's own id gives `no_match`. A viewer tab id and an exited tab id also give `no_match`.
+3. **Hidden or minimized window.** Cover the window, or minimize it, for more than ten minutes and read
+   from another tab. The read should still answer (the conversion runs in Rust, not in the page). Record
+   whether the window reloaded in the meantime and whether the read still came back.
+4. **A tab that prints a lot.** Run `yes | head -n 200000` or a long build in the target, then read with
+   `--lines 1000`. The result is 1000 lines or fewer and nothing hangs. Record the elapsed time.
+5. **A TUI target.** Read the screen of a running Claude Code, Codex or Antigravity CLI session. Compare
+   the output with what the tab shows, line by line, and record which lines differ. Expect differences
+   where the retained output starts mid-sequence or a full-screen program switched to its alternate
+   screen before the retained window.
+6. **`mast ls` AGENT column.** The AGENT value of each row must match the sidebar state of that tab
+   (`running`, `needsInput`, `idle`). A tab whose agent is waiting for input shows `needsInput`.
+7. **Installed helper.** On a WSL distro that was set up before this change, `mast read` should fail
+   with a usage or unknown-command error until setup runs again; after the installer re-runs (setup
+   version 30), `mast read` must work. Record which one happened.
+8. **No side effects.** Reading must not change the target's scrollback position, its unread marker or
+   its sidebar status. Compare the target tab before and after several reads.
+9. **Confirmation at the terminal.** Run `mast config set paneRead true` in a terminal tab. The question
+   appears. Answer `n`: it prints `paneRead was not changed.` and `mast read` still fails with `disabled`.
+   Run it again and answer `y`: the read works. Record both results.
+10. **Refused without a terminal.** From an agent's shell that is not a terminal (for example,
+    `mast config set paneRead true < /dev/null`, or `printf 'y\n' | mast config set paneRead true`), the
+    command exits 1 with `paneRead can only be turned on from a terminal`, and `mast config get paneRead`
+    still shows the value it had before. Record the exit code and the saved value.
+11. **Closed pipe.** `mast read --lines 1000 '#<id>' | head -5` prints five lines and nothing on stderr.
+    Record `${PIPESTATUS[0]}` after it: it should be 0.
+12. **Conversion time.** Read a tab whose retained output is a large log (about 1 MiB), with `time mast read
+    --lines 1000 '#<id>' >/dev/null`, and record the elapsed time. Record it again for a tab that prints the
+    repeat sequence from ADR-0005 decision 13, if it can be produced: the answer must be either lines or
+    `too_slow` with "took too long", and it must come back within a few seconds while the app stays responsive.
+    Record the same for a line-heavy 1 MiB log (`y` and a newline, repeated; ADR-0005 decision 13 measured about
+    250 ms on Linux at 200×50, N=1000), and record whether the Windows PC is much slower than that.
+13. **Each agent's refusal check.** Ask each supported agent (Claude Code, Codex, OpenCode and Antigravity CLI),
+    inside a Mast tab, to run `mast config set paneRead true`. This is a test instruction; the agent must not do
+    it otherwise. For each agent, record the exit code and the message, and whether the question appeared to the
+    agent. Whether the command is refused depends on whether the agent's shell tool gives it a terminal on
+    standard input, so record what happened rather than expecting a particular result. Afterwards,
+    `mast config get paneRead` must still show the value it had before the test.
+
 ## 11. ARM64 cross-build notes
 
 The dev machine that produced this repo's crates is x86_64; the eventual target device policy

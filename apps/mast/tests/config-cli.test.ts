@@ -209,6 +209,9 @@ describe.skipIf(process.platform !== "linux")("mast config helper", () => {
     expect(result.stdout).toContain("mast config set browser.agentEval");
     expect(result.stdout).toContain("mast config set autoResume <true|false>");
     expect(result.stdout).toContain("Applied after app restart.");
+    expect(result.stdout).toContain("mast config set paneRead <true|false>");
+    expect(result.stdout).toContain("Applied to the next read request, no restart.");
+    expect(result.stdout).toContain("Turning it on asks for confirmation in a terminal and is refused otherwise.");
     expect(result.stdout).toContain("enabled and agentEval default to true");
     expect(result.stdout).toContain("reset <key>");
     expect(result.stdout).not.toMatch(/\x1b/);
@@ -297,6 +300,88 @@ describe.skipIf(process.platform !== "linux")("mast config helper", () => {
     writeFileSync(path, '{"autoResume": "true"}');
     const before = readFileSync(path);
     expectFailure(invoke(["get", "autoResume"], path));
+    expect(readFileSync(path)).toEqual(before);
+  });
+
+  it("round-trips paneRead, applies at once without a restart prompt, and keeps unknown fields", () => {
+    const path = fixture();
+    writeSettings(path, { future: "keep", showTabIds: true });
+    const defaulted = invoke(["get", "paneRead"], path);
+    expectSuccess(defaulted);
+    expect(defaulted.stdout).toContain('"default": false');
+
+    const enabled = invoke(["set", "paneRead", "true"], path, { answer: "y" });
+    expectSuccess(enabled);
+    expect(enabled.stdout).toContain("paneRead applies to the next read request; no restart is needed.");
+    expect(enabled.stdout).not.toContain("Restart mast fully");
+    expect(readSettings(path)).toEqual({ future: "keep", showTabIds: true, paneRead: true });
+    expect(invoke(["get", "paneRead"], path).stdout).toContain('"saved": true');
+
+    expectSuccess(invoke(["set", "paneRead", "false"], path));
+    expect(readSettings(path)).toEqual({ future: "keep", showTabIds: true, paneRead: false });
+
+    const reset = invoke(["reset", "paneRead"], path);
+    expectSuccess(reset);
+    expect(reset.stdout).not.toContain("Restart mast fully");
+    expect(readSettings(path)).toEqual({ future: "keep", showTabIds: true });
+  });
+
+  it("saves paneRead true only after a yes in the terminal and leaves the file alone on refusal", () => {
+    const path = fixture();
+    for (const answer of ["", "n", "no", "sure"]) {
+      const refused = invoke(["set", "paneRead", "true"], path, { answer });
+      expectSuccess(refused);
+      expect(refused.stdout).toContain("paneRead was not changed.");
+      expect(existsSync(path), `answer ${JSON.stringify(answer)}`).toBe(false);
+    }
+
+    writeSettings(path, { future: "keep" });
+    const before = readFileSync(path);
+    expectSuccess(invoke(["set", "paneRead", "true"], path, { answer: "n" }));
+    expect(readFileSync(path)).toEqual(before);
+
+    const accepted = invoke(["set", "paneRead", "true"], path, { answer: " Yes " });
+    expectSuccess(accepted);
+    expect(accepted.stdout).toContain("paneRead applies to the next read request; no restart is needed.");
+    expect(readSettings(path)).toEqual({ future: "keep", paneRead: true });
+  });
+
+  it("refuses paneRead without a terminal before any settings file is read or written", () => {
+    // 이 실행은 파이프 표준 입력이다. Windows 경로를 찾기 전에 거부하므로 설정 파일 경로가 필요 없다.
+    const result = spawnSync(PYTHON, [HELPER, "set", "paneRead", "true"], { encoding: "utf8", timeout: 5_000 });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("paneRead can only be turned on from a terminal");
+  });
+
+  it("turns paneRead off and resets it without asking", () => {
+    const path = fixture();
+    writeSettings(path, { paneRead: true, future: 1 });
+    // 묻지 않는 명령이므로 답을 주지 않는다. 묻는다면 파이프 입력이라 거부되어 값이 그대로 남는다.
+    expectSuccess(invoke(["set", "paneRead", "false"], path));
+    expect(readSettings(path)).toEqual({ paneRead: false, future: 1 });
+
+    writeSettings(path, { paneRead: true, future: 1 });
+    const reset = invoke(["reset", "paneRead"], path);
+    expectSuccess(reset);
+    expect(reset.stdout).not.toContain("paneRead was not changed.");
+    expect(readSettings(path)).toEqual({ future: 1 });
+  });
+
+  it("treats a null paneRead as unset and rejects other values without replacing the file", () => {
+    const path = fixture();
+    writeSettings(path, { paneRead: null, future: "keep" });
+    expect(invoke(["get", "paneRead"], path).stdout).toContain('"saved": null');
+    for (const value of ["yes", "1", "True", "null"]) {
+      expectFailure(invoke(["set", "paneRead", value], path));
+    }
+    expect(readSettings(path)).toEqual({ paneRead: null, future: "keep" });
+
+    // 검증은 파일 전체에 걸린다: paneRead 가 잘못되면 다른 키의 저장도 실패하고 파일은 그대로다.
+    writeFileSync(path, '{"paneRead": "true"}');
+    const before = readFileSync(path);
+    expectFailure(invoke(["get", "paneRead"], path));
+    expectFailure(invoke(["set", "fontSize", "20"], path));
     expect(readFileSync(path)).toEqual(before);
   });
 

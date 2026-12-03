@@ -20,12 +20,14 @@ use std::sync::{Arc, Mutex};
 
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
-use mast_core::command::{SessionEvent, TabInfo};
+use mast_core::command::{Dispatcher, SessionEvent, TabInfo};
 use mast_core::model::{AppState as CoreState, TabId, TabKind};
 use mast_core::osc::OscEvent;
-use mast_core::send::{decode_reply_path, decode_send_text};
-use mast_core::session::{Delivery, SessionId, SessionSink};
+use mast_core::screen_text::last_screen_lines;
+use mast_core::send::{decode_reply_path, decode_send_text, SendTargetError};
+use mast_core::session::{Delivery, Screen, SessionId, SessionSink};
 
+use crate::commands::read_ui_settings;
 use crate::presentation;
 use crate::router::{now_ms, OscRouter};
 use crate::state::{publish_state, AppState, ExitInFlight};
@@ -415,6 +417,7 @@ const QUERY_KIND_LIST_TABS: &str = "list-tabs";
 enum QueryRoute<'a> {
     Browser(&'a str),
     Presentation(&'a str),
+    Read(&'a str),
     ListTabs,
     Unknown,
 }
@@ -424,6 +427,8 @@ fn query_route(kind: &str) -> QueryRoute<'_> {
         QueryRoute::Browser(payload)
     } else if let Some(payload) = kind.strip_prefix(presentation::KIND_PREFIX) {
         QueryRoute::Presentation(payload)
+    } else if let Some(payload) = kind.strip_prefix("read:") {
+        QueryRoute::Read(payload)
     } else if kind == QUERY_KIND_LIST_TABS {
         QueryRoute::ListTabs
     } else {
@@ -528,6 +533,27 @@ fn deliver_query(app: &AppHandle, requester: SessionId, kind: &str, reply_b64: &
             }
             return;
         }
+        if let QueryRoute::Read(payload) = query_route(&kind) {
+            let Some(state) = app.try_state::<AppState>() else {
+                // 앱 teardown 중 관리 상태가 이미 내려간 경우뿐 (list-tabs 와 같은 규율).
+                winlog!("read: managed state unavailable; dropped");
+                return;
+            };
+            // 설정은 요청마다 파일에서 읽는다 — 켜고 끈 값이 재시작 없이 다음 요청부터 반영된다.
+            let pane_read = read_ui_settings(&app).map(|settings| settings.pane_read == Some(true));
+            let (distro, body) = pane_read_body(
+                pane_read,
+                &state.dispatcher,
+                |session| state.sessions.get(session).map(|handle| handle.screen_since(None)),
+                requester,
+                payload,
+                READ_BUDGET,
+            );
+            if let Err(err) = write_reply_file(distro, &reply_path, body.as_bytes()) {
+                winlog!("read reply for session {requester} failed: {err}");
+            }
+            return;
+        }
         if query_route(&kind) != QueryRoute::ListTabs {
             winlog!(
                 "query: unsupported kind {kind:?} from session {requester}; ignored"
@@ -622,6 +648,137 @@ fn requester_tab_and_distro(
         }
     }
     (None, None)
+}
+
+/// `mast read` 의 요청 JSON — `read:<base64>` 의 payload. 정수가 아니면 역직렬화가 실패하므로 `lines` 는 `u64` 다.
+#[derive(serde::Deserialize)]
+struct ReadRequest {
+    target: String,
+    lines: u64,
+}
+
+/// `mast read` 가 받는 줄 수 범위. CLI 의 `--lines` 도 같은 범위다.
+const READ_LINES: std::ops::RangeInclusive<u64> = 1..=1000;
+
+/// `read` 회신 본문 상한. 넘으면 잘라내지 않고 `too_large` 로 바꾼다 (presentation 의 상한과 같다).
+const MAX_READ_REPLY_BYTES: usize = 1024 * 1024;
+
+/// `read` 한 건의 화면 변환 예산. 변환을 시작하는 순간부터 잰다 — 잠금 대기와 화면 복사는 들어가지 않는다.
+/// 반복 시퀀스가 동시 처리 슬롯([`MAX_IN_FLIGHT`] 의 한 칸)을 오래 잡지 못하게 하고, 넘으면 `too_slow` 다.
+const READ_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `read` 회신 본문. 바깥 키가 `result` 나 `error` 하나뿐이다. 오류도 같은 모양으로 만들어 한 곳에서 직렬화한다.
+#[derive(serde::Serialize)]
+enum ReadReply<'a> {
+    #[serde(rename = "result")]
+    Result { tab: u64, lines: &'a [String] },
+    #[serde(rename = "error")]
+    Error { code: &'a str, message: &'a str },
+}
+
+/// 읽기 질의 한 건의 회신 `(요청자 distro, 본문)`. `AppHandle` 없이 시험하도록 설정 판정·Dispatcher 잠금·
+/// 세션 화면 조회·변환 예산을 인자로 받는다 — 호출자가 설정 파일과 `state.sessions` 를 넘긴다.
+///
+/// 요청자 distro 는 설정과 무관하게 먼저 구한다. 그래야 `disabled` 같은 오류도 요청한 셸의 `/tmp` 로 돌아간다.
+/// 성공 로그는 회신이 상한 안에 들어갔을 때만 남긴다. 상한 초과도 아래 오류 갈래를 그대로 탄다.
+fn pane_read_body(
+    pane_read: Result<bool, String>,
+    dispatcher: &Mutex<Dispatcher>,
+    screen_of: impl Fn(SessionId) -> Option<Screen>,
+    requester: SessionId,
+    payload: &str,
+    budget: std::time::Duration,
+) -> (Option<String>, String) {
+    let distro = requester_tab_and_distro(dispatcher.lock().unwrap().state(), requester).1;
+    let outcome = read_lines(pane_read, dispatcher, screen_of, requester, payload, budget).and_then(|(tab, lines)| {
+        let body = serde_json::to_string(&ReadReply::Result { tab, lines: &lines })
+            .expect("a reply of integers and strings always serializes");
+        if body.len() > MAX_READ_REPLY_BYTES {
+            return Err(("too_large", "the reply exceeds 1 MiB; use a smaller --lines".to_owned()));
+        }
+        winlog!("read: requester {requester} read tab {tab} ({} lines)", lines.len());
+        Ok(body)
+    });
+    let body = outcome.unwrap_or_else(|(code, message)| {
+        winlog!("read: requester {requester} refused: {code}");
+        serde_json::to_string(&ReadReply::Error { code, message: &message })
+            .expect("a reply of integers and strings always serializes")
+    });
+    (distro, body)
+}
+
+/// [`pane_read_body`] 의 알맹이. 성공은 `(탭 id, 줄 목록)`, 실패는 `(code, message)` 다. 직렬화는 호출자가 한다.
+///
+/// 판정 순서가 계약이다: 설정 → 인자 → 대상 해석 → 화면 → 마지막 N행. 꺼져 있으면 대상을 보기 전에 `disabled` 다.
+/// Dispatcher 잠금은 대상 해석과 탭 id 조회 동안만 잡고, 화면 조회와 변환은 잠금 밖에서 한다.
+/// 변환이 예산을 넘기면 `too_slow` 다. 줄 수를 줄여도 같은 입력은 같은 시간이 걸리므로 그 점을 문구에 적는다.
+fn read_lines(
+    pane_read: Result<bool, String>,
+    dispatcher: &Mutex<Dispatcher>,
+    screen_of: impl Fn(SessionId) -> Option<Screen>,
+    requester: SessionId,
+    payload: &str,
+    budget: std::time::Duration,
+) -> Result<(u64, Vec<String>), (&'static str, String)> {
+    match pane_read {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err((
+                "disabled",
+                "reading another pane is off; the user can turn it on by running 'mast config set paneRead true' in a terminal".to_owned(),
+            ))
+        }
+        Err(message) => return Err(("io_error", message)),
+    }
+    let request = decode_read_request(payload).map_err(|message| ("invalid_params", message))?;
+    let (session, tab) = {
+        let dispatcher = dispatcher.lock().unwrap();
+        let session = dispatcher
+            .resolve_send_target(requester, &request.target)
+            .map_err(target_error)?;
+        (session, dispatcher.tab_of_session(session))
+    };
+    // 같은 잠금 아래에서 해석한 세션이라 탭을 잃을 수 없다. 그래도 있을 수 없는 분기는 패닉 대신 같은 문구를 쓴다.
+    let tab = tab.ok_or_else(|| target_error(SendTargetError::NoMatch))?;
+    // 해석과 이 지점 사이에 세션이 사라졌으면 정상 순서의 no_match 다.
+    let screen = screen_of(session)
+        .ok_or_else(|| ("no_match", "the terminal closed before it could be read".to_owned()))?;
+    let deadline = std::time::Instant::now() + budget;
+    let lines = last_screen_lines(&screen.bytes, screen.cols, screen.rows, request.lines as usize, deadline)
+        .map_err(|_| {
+            (
+                "too_slow",
+                "converting this tab's output took too long; a smaller --lines will not help".to_owned(),
+            )
+        })?;
+    Ok((tab.0, lines))
+}
+
+/// 대상 해석 실패를 `(code, message)` 로 바꾼다. 문구는 [`SendTargetError`] 의 `Display` 를 그대로 쓴다.
+fn target_error(err: SendTargetError) -> (&'static str, String) {
+    let code = match err {
+        SendTargetError::NoMatch => "no_match",
+        SendTargetError::Ambiguous { .. } => "ambiguous",
+    };
+    (code, err.to_string())
+}
+
+/// `read:` payload 를 풀고 값을 검사한다 (base64 → JSON → target·lines). 실패 문구는 `invalid_params` 의 메시지다.
+fn decode_read_request(payload: &str) -> Result<ReadRequest, String> {
+    let bytes = decode_send_text(payload).map_err(|err| format!("malformed read payload: {err}"))?;
+    let request: ReadRequest =
+        serde_json::from_slice(&bytes).map_err(|err| format!("malformed read request: {err}"))?;
+    if request.target.trim().is_empty() {
+        return Err("target must not be empty".to_owned());
+    }
+    if !READ_LINES.contains(&request.lines) {
+        return Err(format!(
+            "lines must be an integer from {} to {}",
+            READ_LINES.start(),
+            READ_LINES.end()
+        ));
+    }
+    Ok(request)
 }
 
 /// OSC 10/11 색상 질의에 대한 응답 시퀀스 — **테마 3자 동기화 계약**.
@@ -743,6 +900,8 @@ fn write_reply_file(distro: Option<String>, reply_path: &str, json: &[u8]) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use serde_json::{json, Value};
 
     #[test]
     fn each_query_kind_reaches_its_own_handler() {
@@ -754,7 +913,296 @@ mod tests {
         );
         assert_eq!(query_route("presentation:"), QueryRoute::Presentation(""));
         assert_eq!(query_route("presentation"), QueryRoute::Unknown);
+        assert_eq!(query_route("read:e30="), QueryRoute::Read("e30="));
+        assert_eq!(query_route("read:"), QueryRoute::Read(""));
+        assert_eq!(query_route("read"), QueryRoute::Unknown);
         assert_eq!(query_route("list-tabs2"), QueryRoute::Unknown);
+    }
+
+    /// `AppHandle` 없이 [`pane_read_body`] 를 돌리는 호스트 (presentation 의 `FakeHost` 선례). 스폰은 증가하는 세션 id 만 준다.
+    #[derive(Default)]
+    struct FakeHost {
+        next: std::sync::atomic::AtomicU32,
+    }
+
+    impl mast_core::command::SessionHost for FakeHost {
+        fn spawn_shell(&self, _req: mast_core::command::ShellSpawnReq) -> anyhow::Result<SessionId> {
+            Ok(self.next.fetch_add(1, Ordering::Relaxed) + 1)
+        }
+
+        fn kill(&self, _id: SessionId) {}
+    }
+
+    /// 워크스페이스 `main`(distro `Ubuntu`)에 요청자 탭과 제목 `Terminal` 인 탭 하나, 죽은 탭, 뷰어 탭을 두고,
+    /// 워크스페이스 `other` 에 탭 하나를 둔다. 기본 제목이 모두 `Terminal` 이라 제목 검색이 겹친다.
+    struct Fixture {
+        dispatcher: Mutex<Dispatcher>,
+        pane: mast_core::model::PaneId,
+        requester: SessionId,
+        requester_tab: TabId,
+        peer: (TabId, SessionId),
+        dead: TabId,
+        viewer: TabId,
+        outside: (TabId, SessionId),
+    }
+
+    fn terminal_tab(dispatcher: &mut Dispatcher, pane: mast_core::model::PaneId) -> (TabId, SessionId) {
+        use mast_core::command::{Command, CommandOutput, NewTab};
+        match dispatcher
+            .dispatch(Command::CreateTab { pane, tab: NewTab::Terminal { cwd: None } })
+            .unwrap()
+        {
+            CommandOutput::TabCreated { tab, session: Some(session) } => (tab, session),
+            other => panic!("unexpected output: {other:?}"),
+        }
+    }
+
+    fn fixture() -> Fixture {
+        use mast_core::command::{Command, CommandOutput, NewTab};
+        let mut dispatcher = Dispatcher::new(Box::new(FakeHost::default()));
+        let CommandOutput::WorkspaceCreated {
+            pane,
+            tab: Some(requester_tab),
+            session: Some(requester),
+            ..
+        } = dispatcher
+            .dispatch(Command::CreateWorkspace {
+                name: "main".into(),
+                root_path: None,
+                distro: Some("Ubuntu".into()),
+                tab: Some(NewTab::Terminal { cwd: None }),
+            })
+            .unwrap()
+        else {
+            panic!("the first workspace must open a terminal tab");
+        };
+        let peer = terminal_tab(&mut dispatcher, pane);
+        let (dead, dead_session) = terminal_tab(&mut dispatcher, pane);
+        dispatcher.apply_event(SessionEvent::SessionExited {
+            session: dead_session,
+            code: Some(0),
+            ended_at_ms: 1,
+        });
+        let viewer = match dispatcher
+            .dispatch(Command::CreateTab {
+                pane,
+                tab: NewTab::Browser { url: "https://example.com/".into() },
+            })
+            .unwrap()
+        {
+            CommandOutput::TabCreated { tab, session: None } => tab,
+            other => panic!("unexpected output: {other:?}"),
+        };
+        let CommandOutput::WorkspaceCreated {
+            tab: Some(outside_tab),
+            session: Some(outside_session),
+            ..
+        } = dispatcher
+            .dispatch(Command::CreateWorkspace {
+                name: "other".into(),
+                root_path: None,
+                distro: Some("Debian".into()),
+                tab: Some(NewTab::Terminal { cwd: None }),
+            })
+            .unwrap()
+        else {
+            panic!("the second workspace must open a terminal tab");
+        };
+        Fixture {
+            dispatcher: Mutex::new(dispatcher),
+            pane,
+            requester,
+            requester_tab,
+            peer,
+            dead,
+            viewer,
+            outside: (outside_tab, outside_session),
+        }
+    }
+
+    /// 화면은 `alpha`·`beta` 두 줄이다. 대상 세션만 화면이 있고 나머지는 사라진 것으로 답한다.
+    fn visible_only(session: SessionId) -> impl Fn(SessionId) -> Option<Screen> {
+        move |id| {
+            (id == session).then(|| Screen {
+                end_offset: 0,
+                reset: false,
+                cols: 80,
+                rows: 24,
+                size_owner: mast_core::session::SizeOwner::Desktop,
+                bytes: b"alpha\r\nbeta\r\n".to_vec(),
+            })
+        }
+    }
+
+    fn payload_of(request: &str) -> String {
+        base64::engine::general_purpose::STANDARD.encode(request)
+    }
+
+    fn read(fx: &Fixture, pane_read: Result<bool, String>, payload: &str, screen_of: impl Fn(SessionId) -> Option<Screen>) -> Value {
+        read_until(fx, pane_read, payload, screen_of, std::time::Duration::from_secs(60))
+    }
+
+    fn read_until(
+        fx: &Fixture,
+        pane_read: Result<bool, String>,
+        payload: &str,
+        screen_of: impl Fn(SessionId) -> Option<Screen>,
+        budget: std::time::Duration,
+    ) -> Value {
+        let (distro, body) = pane_read_body(pane_read, &fx.dispatcher, screen_of, fx.requester, payload, budget);
+        assert_eq!(distro.as_deref(), Some("Ubuntu"), "the reply goes to the requester's distro");
+        serde_json::from_str(&body).expect("the body is JSON")
+    }
+
+    fn read_request(fx: &Fixture, target: &str, lines: u64) -> Value {
+        let request = json!({ "target": target, "lines": lines }).to_string();
+        read(fx, Ok(true), &payload_of(&request), visible_only(fx.peer.1))
+    }
+
+    fn error_code(reply: &Value) -> &str {
+        reply["error"]["code"].as_str().expect("an error reply carries a code")
+    }
+
+    #[test]
+    fn disabled_answers_the_same_with_or_without_a_target_and_before_checking_the_arguments() {
+        let fx = fixture();
+        let peer = format!("#{}", fx.peer.0 .0);
+        for request in [
+            json!({ "target": peer, "lines": 5 }).to_string(),
+            json!({ "target": "#999999", "lines": 5 }).to_string(),
+            json!({ "target": "", "lines": 0 }).to_string(),
+        ] {
+            let reply = read(&fx, Ok(false), &payload_of(&request), visible_only(fx.peer.1));
+            assert_eq!(error_code(&reply), "disabled", "{request}");
+            assert!(reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("the user can turn it on by running 'mast config set paneRead true' in a terminal"));
+        }
+    }
+
+    #[test]
+    fn enabled_returns_the_last_lines_of_the_target_screen() {
+        let fx = fixture();
+        let reply = read_request(&fx, &format!("#{}", fx.peer.0 .0), 1);
+        assert_eq!(reply, json!({ "result": { "tab": fx.peer.0 .0, "lines": ["beta"] } }));
+
+        let reply = read_request(&fx, &format!("#{}", fx.peer.0 .0), 100);
+        assert_eq!(reply["result"]["lines"], json!(["alpha", "beta"]));
+    }
+
+    #[test]
+    fn a_settings_file_error_is_io_error_with_its_reason() {
+        let fx = fixture();
+        let reason = "cannot parse /home/u/settings.json: paneRead must be a boolean".to_owned();
+        let reply = read(&fx, Err(reason.clone()), &payload_of("{}"), visible_only(fx.peer.1));
+        assert_eq!(reply, json!({ "error": { "code": "io_error", "message": reason } }));
+    }
+
+    #[test]
+    fn broken_payloads_and_out_of_range_values_are_invalid_params() {
+        let fx = fixture();
+        let target = format!("#{}", fx.peer.0 .0);
+        let cases = [
+            "%%% not base64".to_owned(),
+            payload_of("not json"),
+            payload_of(&json!({ "target": target }).to_string()),
+            payload_of(&json!({ "target": "", "lines": 5 }).to_string()),
+            payload_of(&json!({ "target": "  \t ", "lines": 5 }).to_string()),
+            payload_of(&json!({ "target": target, "lines": 0 }).to_string()),
+            payload_of(&json!({ "target": target, "lines": 1001 }).to_string()),
+            payload_of(&json!({ "target": target, "lines": 2.5 }).to_string()),
+            payload_of(&json!({ "target": target, "lines": "5" }).to_string()),
+            payload_of(&json!({ "target": target, "lines": -1 }).to_string()),
+            payload_of(&json!({ "target": 7, "lines": 5 }).to_string()),
+        ];
+        for payload in cases {
+            let reply = read(&fx, Ok(true), &payload, visible_only(fx.peer.1));
+            assert_eq!(error_code(&reply), "invalid_params", "{payload}");
+        }
+    }
+
+    #[test]
+    fn targets_outside_the_running_terminals_of_the_workspace_are_no_match() {
+        let fx = fixture();
+        let peer_tab = fx.peer.0 .0;
+        for target in [
+            format!("#{}", fx.outside.0 .0),     // 다른 워크스페이스
+            format!("#{}", fx.requester_tab.0),  // 자기 자신
+            format!("#{}", fx.dead.0),           // 끝난 터미널
+            format!("#{}", fx.viewer.0),         // 뷰어 탭
+            "Browser".to_owned(),                // 뷰어의 제목
+            format!("#{}", peer_tab + 1000),     // 없는 id
+        ] {
+            let reply = read_request(&fx, &target, 5);
+            assert_eq!(error_code(&reply), "no_match", "{target}");
+        }
+    }
+
+    #[test]
+    fn a_title_that_matches_a_single_peer_is_read_and_a_shared_title_is_ambiguous() {
+        let fx = fixture();
+        // 요청자와 죽은 탭은 후보가 아니고 다른 워크스페이스의 탭도 아니므로 "terminal" 은 peer 하나만 맞는다.
+        let reply = read_request(&fx, "terminal", 5);
+        assert_eq!(reply["result"]["tab"], fx.peer.0 .0);
+
+        let second = terminal_tab(&mut fx.dispatcher.lock().unwrap(), fx.pane);
+        let reply = read_request(&fx, "terminal", 5);
+        assert_eq!(error_code(&reply), "ambiguous");
+        assert!(reply["error"]["message"].as_str().unwrap().contains("2 running terminal tabs"));
+        let by_id = json!({ "target": format!("#{}", second.0 .0), "lines": 5 }).to_string();
+        let reply = read(&fx, Ok(true), &payload_of(&by_id), visible_only(second.1));
+        assert_eq!(reply["result"]["tab"], second.0 .0);
+    }
+
+    #[test]
+    fn a_session_that_vanished_after_the_target_was_resolved_is_no_match() {
+        let fx = fixture();
+        let reply = read(&fx, Ok(true), &payload_of(&json!({ "target": format!("#{}", fx.peer.0 .0), "lines": 5 }).to_string()), |_| None);
+        assert_eq!(error_code(&reply), "no_match");
+    }
+
+    #[test]
+    fn a_reply_over_one_mebibyte_is_replaced_by_too_large() {
+        let fx = fixture();
+        // 1000 행 × 1100 바이트 = 1.1 MB 라 본문이 1 MiB 를 넘는다.
+        let line = "x".repeat(1100);
+        let bytes: Vec<u8> = (0..1000).flat_map(|_| format!("{line}\r\n").into_bytes()).collect();
+        let request = json!({ "target": format!("#{}", fx.peer.0 .0), "lines": 1000 }).to_string();
+        let reply = read(&fx, Ok(true), &payload_of(&request), |session| {
+            (session == fx.peer.1).then(|| Screen {
+                end_offset: bytes.len() as u64,
+                reset: false,
+                cols: 1200,
+                rows: 24,
+                size_owner: mast_core::session::SizeOwner::Desktop,
+                bytes: bytes.clone(),
+            })
+        });
+        assert_eq!(
+            reply,
+            json!({ "error": { "code": "too_large", "message": "the reply exceeds 1 MiB; use a smaller --lines" } })
+        );
+    }
+
+    #[test]
+    fn a_conversion_past_its_budget_is_too_slow_and_returns_no_lines() {
+        let fx = fixture();
+        let request = json!({ "target": format!("#{}", fx.peer.0 .0), "lines": 5 }).to_string();
+        // 예산이 0이면 첫 조각 앞에서 이미 넘은 것이다. 실제 시간에 기대지 않는다.
+        let reply = read_until(&fx, Ok(true), &payload_of(&request), visible_only(fx.peer.1), std::time::Duration::ZERO);
+        assert_eq!(error_code(&reply), "too_slow");
+        assert!(reply["error"]["message"].as_str().unwrap().contains("a smaller --lines will not help"));
+        assert!(reply.get("result").is_none());
+    }
+
+    #[test]
+    fn a_read_leaves_the_model_revision_unchanged() {
+        let fx = fixture();
+        let before = fx.dispatcher.lock().unwrap().state().revision;
+        assert_eq!(read_request(&fx, &format!("#{}", fx.peer.0 .0), 5)["result"]["tab"], fx.peer.0 .0);
+        let after = fx.dispatcher.lock().unwrap().state().revision;
+        assert_eq!(before, after);
     }
 
     #[test]

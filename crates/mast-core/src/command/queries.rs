@@ -124,6 +124,7 @@ impl Dispatcher {
                     active: pane.active_tab == Some(tab.id),
                     kind,
                     status,
+                    agent_status: tab.agent_status,
                 });
             }
         }

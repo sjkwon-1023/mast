@@ -38,7 +38,7 @@ use crate::winlog;
 /// 설치 스크립트 버전. 마커 파일명(`~/.mast/.setup-v<N>`)에 들어가므로, 스크립트
 /// 내용을 바꿔 기존 사용자에게도 다시 깔아야 할 때 이 값을 올리면 된다 (마커가
 /// 달라져 전원 재실행). 스크립트 본문의 `@SETUP_VERSION@` 자리에 치환된다.
-const SETUP_VERSION: u32 = 29;
+const SETUP_VERSION: u32 = 30;
 
 /// 설치 스크립트 heredoc 에 통째로 들어가는 레포 파일들: (자리표시자, heredoc 종결 줄, 내용).
 ///
@@ -1234,7 +1234,8 @@ usage:
                                      show a file in a Mast viewer pane (mast-open opens Windows apps instead)
   mast diff [--pane ID | --split ID right|down] [--] [path]
                                      show the Git changes of a repository in a Mast viewer pane
-  mast ls                            list tabs in this workspace: TAB, TITLE, WORKSPACE, STATUS, COMMAND
+  mast ls                            list tabs in this workspace: TAB, TITLE, WORKSPACE, STATUS, AGENT, COMMAND
+  mast read [--lines N] <target>     print the last lines of another tab's screen (off until paneRead is on)
   mast send [-l] <target> <text...>  type text into another pane (-l: pre-fill, do not submit)
   mast id                            print this tab's id ($MAST_TAB)
   mast update                        update mast on Windows via its installer script
@@ -1450,7 +1451,7 @@ try:
 except Exception:
     pass
 
-HEADERS = ["TAB", "TITLE", "WORKSPACE", "STATUS", "COMMAND"]
+HEADERS = ["TAB", "TITLE", "WORKSPACE", "STATUS", "AGENT", "COMMAND"]
 
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
@@ -1592,6 +1593,8 @@ for tab in tabs:
         clip(tab.get("title", ""), 32),
         clip(tab.get("workspaceName", ""), 20),
         clip(status, 8),
+        # 옛 앱의 회신에는 agentStatus 가 없다 — 그 탭의 상태는 알 수 없으므로 '?'.
+        clip(tab.get("agentStatus") or "?", 12),
         clip(command, 40),
     ])
 
@@ -1609,7 +1612,7 @@ case "${1:-}" in
     exec python3 "$HOME/.mast/bin/mast-config.py" "$@"
     ;;
   browser) shift; exec python3 "$HOME/.mast/bin/mast-browser.py" "$@" ;;
-  layout|open|diff) exec python3 "$HOME/.mast/bin/mast-presentation.py" "$@" ;;
+  layout|open|diff|read) exec python3 "$HOME/.mast/bin/mast-presentation.py" "$@" ;;
   ls) shift; cmd_ls "$@" ;;
   send) shift; cmd_send "$@" ;;
   id) shift; cmd_id "$@" ;;

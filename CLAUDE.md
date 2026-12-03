@@ -57,6 +57,15 @@ Open work and accepted limits only, grouped by surface. Landed work is recorded 
 and git history — read the linked ADR before reopening a decision. Nothing here blocks the
 MVP.
 
+#### Cross-cutting — the 2026-12-03 UX batch (implemented, not field-verified)
+
+- **Waiting-tab jump and notification click, terminal find, shortcut window, light/dark theme and
+  `mast read`** are all implemented and none is field-verified yet. Each has its §10 subsection
+  (WINDOWS-BUILD §10 "Unreleased — notification navigation / terminal search / shortcut help / theme /
+  pane read field verification") and its ADR (ADR-0006 and ADR-0007, ADR-0030, ADR-0038 and ADR-0023,
+  ADR-0005 addendum). Accepted limits: a light theme can paint dark for a moment before the light
+  surface appears; the macOS-side Rust changes of this batch were not compiled on the Windows PC.
+
 #### Terminal panes, tabs and splits
 
 - **No way to split around an existing split** (user request 2026-08-15). The tree already
@@ -122,9 +131,10 @@ MVP.
   history, and an agy started from the tab's start-up script has not run in a real tab. Checklist:
   WINDOWS-BUILD §10 "Antigravity CLI resume field verification".
 - **OpenCode** (ADR-0027): Windows TUI, toast and restart checks pending.
-- **`mast send`/`mast ls`**: reading a pane's scrollback needs an opt-in design;
-  `mast ls` shows `?` in `COMMAND` for tabs in another distro. Reaching another workspace
-  would need an explicit opt-in (ADR-0005 addendum).
+- **`mast read` (pane scrollback)**: opt-in with `paneRead` (default off), implemented and not
+  field-verified (ADR-0005 addendum; WINDOWS-BUILD §10 "Unreleased — pane read field verification").
+  `mast ls` shows `?` in `COMMAND` for tabs in another distro. Reading or sending to another
+  workspace would need its own explicit opt-in.
 - **Agent file and diff presentation — field verification pending** (ADR-0035). Windows and WSL
   checks are WINDOWS-BUILD §10 "Unreleased — agent file open field verification"; the macOS checks
   are in the feature-parity list of MACOS.md. The accepted limits are recorded in ADR-0035.

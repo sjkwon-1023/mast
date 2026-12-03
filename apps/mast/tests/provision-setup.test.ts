@@ -1917,6 +1917,22 @@ linuxSuite("mast update (WSL CLI and the Windows PowerShell handoff)", { timeout
     expect(help.stdout).toContain("\n  mast update                        update mast on Windows via its installer script\n");
   });
 
+  it("is setup version 30, so existing installs rerun setup and receive the read helper", () => {
+    expect(VERSION).toBe(30);
+  });
+
+  it("lists read in the installed CLI's help and rejects a bad --lines before sending", () => {
+    const cli = installed.path(".mast", "bin", "mast");
+    const env = { HOME: installed.home, PATH: installed.tools };
+
+    const help = spawnSync(tools.bash, [cli, "--help"], { env, encoding: "utf8", timeout: 10_000 });
+    expect(help.stdout).toContain("\n  mast read [--lines N] <target>");
+
+    const usage = spawnSync(tools.bash, [cli, "read", "--lines", "1001", "#1"], { env, encoding: "utf8", timeout: 10_000 });
+    expect(usage.status).toBe(2);
+    expect(usage.stderr).toContain("usage: mast read [--lines N] <target>");
+  });
+
   it("routes layout, open and diff in the installed CLI to the installed helper", () => {
     const cli = installed.path(".mast", "bin", "mast");
     const env = { HOME: installed.home, PATH: installed.tools };

@@ -280,7 +280,8 @@ On macOS `⌘F` has no Shift form. The key is matched by hand in `keyAction`.
   has keyboard focus, the key does not reach the main UI, so there is no bar and no status line
   either (see Not forwarded).
 - **Bar.** One text box (`Find in terminal`) and a `No matches` status, floating over the pane
-  content. It does not resize the terminal and does not send its text to the PTY.
+  content. It does not resize the terminal and does not send its text to the PTY. Not built:
+  regular-expression or whole-word options, previous and next buttons, and a search history.
 - **Matching.** Case-insensitive literal search with the `@xterm/addon-search` defaults, run on Enter.
   Enter searches up from the newest output toward older output, and Shift+Enter searches down toward
   newer output; both wrap around. A new query's first Enter goes to the newest match, because the

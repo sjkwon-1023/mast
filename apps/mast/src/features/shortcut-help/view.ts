@@ -76,6 +76,11 @@ export const SHORTCUT_HELP_ROWS: readonly ShortcutHelpRow[] = [
 
 export const MAST_COMMANDS: readonly MastCommandRow[] = [
   { usage: "mast ls", label: "List the tabs in this workspace", wslOnly: true },
+  {
+    usage: "mast read [--lines N] <target>",
+    label: "Print the last lines of another tab (off until paneRead is on)",
+    wslOnly: true,
+  },
   { usage: "mast send [-l] <target> <text...>", label: "Type text into another tab (-l: fill it without submitting)", wslOnly: true },
   { usage: "mast open [--pane ID | --split ID right|down] [--] <path>", label: "Show a file in a viewer pane", wslOnly: true },
   {
