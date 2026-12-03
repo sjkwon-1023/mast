@@ -16,6 +16,7 @@ import time
 BIN = Path(__file__).resolve().parent
 HELP = """usage:
   mast ls                           list this workspace's tabs
+  mast read [--lines N] <target>    print the last lines of another tab (off until paneRead is on)
   mast send [-l] <target> <text...>   type into another tab (-l: do not submit)
   mast id                           print this tab's stable ID
   mast config [get|set|reset ...]     inspect or change saved settings
@@ -113,7 +114,7 @@ def list_tabs(args):
             raise ValueError("reply exceeded 4 MiB")
         document = json.loads(data)
         process_names = commands_by_tty()
-        rows = [["TAB", "TITLE", "WORKSPACE", "STATUS", "COMMAND"]]
+        rows = [["TAB", "TITLE", "WORKSPACE", "STATUS", "AGENT", "COMMAND"]]
         for tab in document["tabs"]:
             number = tab.get("tab")
             own = number == document.get("self_tab")
@@ -125,9 +126,9 @@ def list_tabs(args):
             rows.append([
                 "#%s%s" % (number, " *" if own else ""),
                 flat(tab.get("title", ""), 32), flat(tab.get("workspaceName", ""), 20),
-                flat(tab.get("status", ""), 12), flat(command, 40),
+                flat(tab.get("status", ""), 12), flat(tab.get("agentStatus") or "?", 12), flat(command, 40),
             ])
-        widths = [max(len(row[i]) for row in rows) for i in range(5)]
+        widths = [max(len(row[i]) for row in rows) for i in range(6)]
         for row in rows:
             print("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip())
     finally:
@@ -174,7 +175,7 @@ def main(args):
         print(os.environ["MAST_TAB"])
     elif command == "browser":
         os.execv(sys.executable, [sys.executable, str(BIN / "mast-browser.py")] + rest)
-    elif command in ("layout", "open", "diff"):
+    elif command in ("layout", "open", "diff", "read"):
         os.execv(sys.executable, [sys.executable, str(BIN / "mast-presentation.py"), command] + rest)
     elif command in ("config", "skill-load"):
         script = "mast-config.py" if command == "config" else "mast-setup.py"

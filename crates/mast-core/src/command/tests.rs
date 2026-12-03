@@ -3458,6 +3458,7 @@ fn list_tabs_is_scoped_to_the_requesters_workspace_with_exact_fields() {
             active: false,
             kind: "terminal",
             status: "running",
+            agent_status: AgentStatus::Idle,
         }
     );
     // 죽은 터미널은 status 로 드러난다 (목록에서 사라지지 않는다).
@@ -3483,8 +3484,59 @@ fn list_tabs_is_scoped_to_the_requesters_workspace_with_exact_fields() {
             active: true,
             kind: "terminal",
             status: "running",
+            agent_status: AgentStatus::Idle,
         }]
     );
+}
+
+/// 세 에이전트 상태가 모델 값과 같게 실리고, JSON 키는 기존 여덟 개에 `agentStatus` 하나를 더한 것이다.
+#[test]
+fn list_tabs_reports_each_agent_status_under_the_agent_status_key() {
+    let (mut d, _host) = dispatcher();
+    let (_ws, pane) = create_ws(&mut d, "ws");
+    let (t_idle, s_idle) = create_terminal_tab(&mut d, pane);
+    let (t_running, s_running) = create_terminal_tab(&mut d, pane);
+    let (t_needs, s_needs) = create_terminal_tab(&mut d, pane);
+    d.apply_osc(batch(&[(s_running, status_notify("mast:running", ""))]), 1_000);
+    d.apply_osc(
+        batch(&[(s_needs, status_notify("mast:needsInput", "approve?"))]),
+        1_000,
+    );
+
+    let tabs = d.list_tabs(s_idle);
+    let by_tab = |tab: TabId| tabs.iter().find(|t| t.tab == tab.0).unwrap();
+    assert_eq!(by_tab(t_idle).agent_status, AgentStatus::Idle);
+    assert_eq!(by_tab(t_running).agent_status, AgentStatus::Running);
+    assert_eq!(by_tab(t_needs).agent_status, AgentStatus::NeedsInput);
+    assert_eq!(tab_agent(&d, t_needs).0, AgentStatus::NeedsInput);
+
+    let json = serde_json::to_value(&tabs).unwrap();
+    let rows = json.as_array().unwrap();
+    let wire = |tab: TabId| {
+        let row = rows.iter().find(|row| row["tab"] == tab.0).unwrap();
+        row["agentStatus"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(wire(t_idle), "idle");
+    assert_eq!(wire(t_running), "running");
+    assert_eq!(wire(t_needs), "needsInput");
+    for row in rows {
+        let keys: std::collections::BTreeSet<&str> =
+            row.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            std::collections::BTreeSet::from([
+                "active",
+                "agentStatus",
+                "kind",
+                "pane",
+                "status",
+                "tab",
+                "title",
+                "workspaceId",
+                "workspaceName",
+            ])
+        );
+    }
 }
 
 #[test]
@@ -3582,6 +3634,7 @@ fn list_tabs_is_a_pure_query_and_serializes_camel_case() {
             "active": true,
             "kind": "terminal",
             "status": "running",
+            "agentStatus": "idle",
         })
     );
 }

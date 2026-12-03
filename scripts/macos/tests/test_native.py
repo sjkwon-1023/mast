@@ -78,6 +78,33 @@ class NativeCli(unittest.TestCase):
             self.assertNotIn(character, out.getvalue())
         self.assertTrue(all(not path.exists() for path in directories))
 
+    def test_ls_adds_an_agent_column_and_shows_question_mark_without_agent_status(self):
+        def respond(packet):
+            path = Path(base64.b64decode(packet.split(b";")[-1][:-1]).decode())
+            path.write_text(json.dumps({"self_tab": 1, "tabs": [
+                {"tab": 1, "title": "self", "workspaceName": "work", "status": "running", "agentStatus": "idle"},
+                {"tab": 2, "title": "peer", "workspaceName": "work", "status": "running", "agentStatus": "needsInput"},
+                {"tab": 3, "title": "old", "workspaceName": "work", "status": "exited"},
+            ]}))
+            return True
+        out = io.StringIO()
+        with patch.object(cli, "emit", side_effect=respond), \
+             patch.object(cli, "commands_by_tty", return_value={}), \
+             contextlib.redirect_stdout(out):
+            cli.list_tabs([])
+        rows = [line.split() for line in out.getvalue().splitlines()]
+        self.assertEqual(rows[0], ["TAB", "TITLE", "WORKSPACE", "STATUS", "AGENT", "COMMAND"])
+        self.assertEqual(rows[1], ["#1", "*", "self", "work", "running", "idle", "-"])
+        self.assertEqual(rows[2], ["#2", "peer", "work", "running", "needsInput", "?"])
+        self.assertEqual(rows[3], ["#3", "old", "work", "exited", "?", "-"])
+
+    def test_read_hands_its_arguments_to_the_shared_presentation_helper(self):
+        with patch.object(cli.os, "execv") as execv:
+            cli.main(["read", "--lines", "5", "#42"])
+        execv.assert_called_once_with(
+            sys.executable,
+            [sys.executable, str(cli.BIN / "mast-presentation.py"), "read", "--lines", "5", "#42"])
+
     def test_id_requires_a_numeric_mast_tab(self):
         with patch.dict(os.environ, {"MAST_TAB": "../../etc"}):
             with self.assertRaises(ValueError):

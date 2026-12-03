@@ -27,7 +27,7 @@ with the tool call it guards, happen entirely in the WSL-side scripts this docum
 
 ## Automatic provisioning
 
-**mast auto-provisions this on first run per distro (`~/.mast/.setup-v29`); this
+**mast auto-provisions this on first run per distro (`~/.mast/.setup-v30`); this
 document remains the contract and the manual path.**
 
 On launch the app streams a setup script into `wsl.exe [-d <distro>] -- bash -s` for every
@@ -108,9 +108,9 @@ A full run, in order:
 
 | Marker | Written when | To run it again |
 |---|---|---|
-| `~/.mast/.setup-v29` | Steps 1–11 succeeded (steps 12 and 13 may have failed) | `rm ~/.mast/.setup-v29` reruns **everything** — which also re-adds a Codex `notify` line, an AGENTS.md block or a Claude Code hook row you deleted by hand |
-| `~/.mast/.setup-v29-codex` | The Codex hooks step finished: merged, nothing to do, skipped because `hooks.json` is not writable or is a dangling link, skipped because `config.toml` holds inline hooks, refused because of the file's content (exit 3), opted out, or skipped for want of Python 3.8 | `rm ~/.mast/.setup-v29-codex` reruns that step alone |
-| `~/.mast/.setup-v29-agy` | The Antigravity CLI hooks step finished the same way (it has no inline-hooks or Python 3.8 case) | `rm ~/.mast/.setup-v29-agy` reruns that step alone |
+| `~/.mast/.setup-v30` | Steps 1–11 succeeded (steps 12 and 13 may have failed) | `rm ~/.mast/.setup-v30` reruns **everything** — which also re-adds a Codex `notify` line, an AGENTS.md block or a Claude Code hook row you deleted by hand |
+| `~/.mast/.setup-v30-codex` | The Codex hooks step finished: merged, nothing to do, skipped because `hooks.json` is not writable or is a dangling link, skipped because `config.toml` holds inline hooks, refused because of the file's content (exit 3), opted out, or skipped for want of Python 3.8 | `rm ~/.mast/.setup-v30-codex` reruns that step alone |
+| `~/.mast/.setup-v30-agy` | The Antigravity CLI hooks step finished the same way (it has no inline-hooks or Python 3.8 case) | `rm ~/.mast/.setup-v30-agy` reruns that step alone |
 
 With the main marker in place, a launch still runs an agent step whose directory exists and
 whose sub-marker does not — which is how a Codex or Antigravity CLI installed after setup v16
@@ -132,8 +132,8 @@ When a run fails:
 - A file that is not writable or is a dangling symlink, and for Codex a `config.toml` with inline
   hooks, is **skipped** with a notice and counts as finished: the sub-marker is written — for
   Claude Code, whose merge is part of steps 1–11, the main marker — so no launch retries it. Once
-  the cause is fixed, `rm ~/.mast/.setup-v29-codex` (or `-agy`; for Claude Code
-  `rm ~/.mast/.setup-v29`) wires the hooks, or add the notice's snippet by hand.
+  the cause is fixed, `rm ~/.mast/.setup-v30-codex` (or `-agy`; for Claude Code
+  `rm ~/.mast/.setup-v30`) wires the hooks, or add the notice's snippet by hand.
 - A Codex or Antigravity CLI hooks file whose **content** the merge cannot handle is refused
   with exit 3: the file is left untouched and the sub-marker **is** written, because a rerun
   would refuse it the same way. The notice names the problem and says to edit the file and
@@ -167,8 +167,8 @@ that setup could not write somewhere — `cannot install …`, `cannot create �
 | When | The notice says |
 |---|---|
 | No `python3` | Install it, or wire the hooks by hand from this document |
-| `python3` older than 3.8 | Install Python 3.8+ and `rm ~/.mast/.setup-v29` (`rm ~/.mast/.setup-v29-codex` when only the Codex step ran) |
-| A Claude Code install older than 2.1.101 or 2.1.118, or one whose version cannot be read | Its path; that only the status hooks were wired; update or remove that copy, then `rm ~/.mast/.setup-v29` |
+| `python3` older than 3.8 | Install Python 3.8+ and `rm ~/.mast/.setup-v30` (`rm ~/.mast/.setup-v30-codex` when only the Codex step ran) |
+| A Claude Code install older than 2.1.101 or 2.1.118, or one whose version cannot be read | Its path; that only the status hooks were wired; update or remove that copy, then `rm ~/.mast/.setup-v30` |
 | A Codex install older than a hook feature mast relies on | Its path, and each missing feature ([version limits](#codex-version-limits)) |
 | Codex hooks were written | How to trust them — the wording follows the Codex version |
 | `config.toml` has inline `[hooks]` tables, `features.hooks = false`, `approvals_reviewer = "auto_review"`, or a stale `[hooks.state]` entry | What mast did not do, and why |
@@ -481,7 +481,7 @@ ESC ] 777 ; mast-query ; <kind> ; <base64 reply path> BEL
 | Field | Contract |
 |---|---|
 | `mast-query` | Literal kind marker. |
-| `<kind>` | The request. The app answers `list-tabs` (this section) and `presentation`, which carries the `mast layout`, `mast open` and `mast diff` requests and is specified in [ADR-0035 §5](../../docs/adr/0035-agent-file-open.md). Any other value is ignored (so a newer CLI against an older app simply gets no reply, and vice versa). |
+| `<kind>` | The request. The app answers `list-tabs` (this section), `presentation` (the `mast layout`, `mast open` and `mast diff` requests, specified in [ADR-0035 §5](../../docs/adr/0035-agent-file-open.md)) and `read:<base64 JSON>` (`mast read`, [below](#read--another-tabs-screen-off-by-default)). Any other value is ignored (so a newer CLI against an older app simply gets no reply, and vice versa). |
 | `<base64 reply path>` | Standard base64 of an absolute Linux path that **must start with `/tmp/`**. Both fields are required — `777;mast-query;list-tabs` with no path is not a query at all, since there is nowhere to answer. |
 
 **`/tmp/` is enforced at the string level — a misfire guard, not a privilege boundary.** The
@@ -498,7 +498,8 @@ The reply for `list-tabs`:
 
 ```json
 {"tabs": [{"tab": 181, "title": "build", "workspaceId": 1, "workspaceName": "mast",
-           "pane": 3, "active": true, "kind": "terminal", "status": "running"}],
+           "pane": 3, "active": true, "kind": "terminal", "status": "running",
+           "agentStatus": "idle"}],
  "self_tab": 176}
 ```
 
@@ -508,6 +509,7 @@ The reply for `list-tabs`:
 | `workspaceId` / `workspaceName` | The requester's own workspace — the same value on every row, kept because it names the context the list is scoped to (the reply schema did not change with the confinement). |
 | `kind` | `terminal` \| `folderBrowser` \| `textViewer` \| `markdownViewer` |
 | `status` | `running` \| `exited` \| `not-started` (terminals) \| `viewer` (a tab with no process). Only `running` terminals are send targets — `not-started` means the shell has not come up yet, so the pane exists but nothing is listening. |
+| `agentStatus` | The tab's agent state, the value the sidebar shows: `running` \| `needsInput` \| `idle`. Every row carries it; a tab without an agent carries the model's value (normally `idle`). A reply from an app older than this field has no key, and `mast ls` shows `?` for it. |
 | `self_tab` | The requester's own tab id, or `null` when the app cannot map the session back to a tab. That case also empties `tabs`: with no workspace to scope to, there is nothing to enumerate. |
 
 - **The file appears only when it is complete.** The app writes `<path>.partial` and renames
@@ -532,6 +534,30 @@ and deletes the file. **The `COMMAND` column is not part of the reply** — the 
 what runs inside a tab. The CLI fills it from `/proc` on its own side by finding the process
 whose environment has `MAST_TAB=<id>` and reading its terminal's foreground process group,
 which is why a tab whose shell lives in another WSL distro or in a Windows shell shows `?`.
+The `AGENT` column sits before `COMMAND` and shows the `agentStatus` of the row.
+
+## `read` — another tab's screen (off by default)
+
+`mast read [--lines N] <target>` answers with the last lines of another terminal tab's screen.
+It is **off** until the user runs `mast config set paneRead true` in a terminal and answers `y` to the
+question. The CLI refuses that command when its standard input is not a terminal. That is a guard against
+accidents, not a permission boundary: a tool that drives a PTY can answer the question, and a program running
+as the user can edit `settings.json` directly. While it is off, every request answers `disabled`, and that
+check comes before the target is looked at, so a disabled app does not reveal which tabs exist. The setting
+is read on every request, so turning it on or off takes effect on the next request without a restart.
+
+The request is `read:<base64 of {"target": string, "lines": integer}>`; `lines` is 1–1000 (the CLI
+default is 100). The reply is `{"result": {"tab": <target tab id>, "lines": [...]}}` or
+`{"error": {"code", "message"}}`. The target rules are the send rules: the same workspace, never
+the requester's own tab, running terminal tabs only, `#<id>` or a unique title match. The error
+codes are `disabled`, `invalid_params`, `no_match`, `ambiguous`, `too_large` (the reply would exceed
+1 MiB), `too_slow` (the conversion ran past its 2 s budget; fewer lines will not fix that) and `io_error`
+(the settings file cannot be read or does not validate).
+
+A read changes nothing: it does not attach, acknowledge, resize, write to the tab, or publish a
+state snapshot. The lines are what a terminal emulator (`vt100`) makes of the retained output, so
+they can differ from the screen. The retained window can start in the middle of an escape
+sequence, the alternate screen is not re-entered, and fewer DEC modes are understood than by xterm.
 
 ## tty resolution discipline — direct `/dev/tty` → ancestor pts fallback
 
@@ -1625,8 +1651,8 @@ PROMPT_COMMAND="__mast_osc${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
    therefore has a tty, so it only takes step 1 — its purpose is to see whether the delivery
    path itself is alive.
 2. Read `~/.mast/setup.log`: each merged row (`added`, `wired`, `migrated`, `narrowed`) and
-   every notice is there, and the markers `~/.mast/.setup-v29`, `.setup-v29-codex` and
-   `.setup-v29-agy` show which steps finished.
+   every notice is there, and the markers `~/.mast/.setup-v30`, `.setup-v30-codex` and
+   `.setup-v30-agy` show which steps finished.
 3. Then run each agent inside a mast terminal and confirm that its hooks update the tab's badge
    and dot, the pane badge, and the sidebar status and preview. The field checklist is
    `docs/WINDOWS-BUILD.md` §10, "v0.3.32 — Agent state signals verification (setup v16)". A

@@ -9,7 +9,8 @@ replay, OSC, agent-state and viewer pipelines. The macOS desktop target is
 The native build includes zsh/bash terminals, workspace/pane/split/tab
 navigation, state/layout restoration, terminal records, Claude Code / Codex /
 OpenCode integration, agent state and notifications, on-demand session resume,
-`mast ls`, `mast send`, folder/text/Markdown viewers, the Git Changes viewer,
+`mast ls` (with the agent-state column), `mast send`, `mast read` (off until `paneRead` is set),
+folder/text/Markdown viewers, the Git Changes viewer,
 startup release notices, optional Local HTTP, on-demand Secure Remote, Antigravity
 CLI running/idle hooks, Mac keyboard bindings and the embedded browser tab with
 `mast browser` (WKWebView; see [BROWSER.md](BROWSER.md) for the macOS differences and
@@ -257,6 +258,12 @@ may be partial, so inspect the receiving tab before retrying. Successful TTY
 writes are not a receiver acknowledgement. `mast ls` reports a failed query
 write immediately and removes its private reply directory.
 
+`mast read [--lines N] <target>` prints the last lines of another terminal tab's screen. It is off
+until `mast config set paneRead true`, and while it is off it fails with `disabled`. The setting is
+read on every request, so turning it off takes effect at the next read. The conversion runs inside
+mast in Rust, so it works while the window is covered. [SETTINGS.md](SETTINGS.md#paneread) describes
+the setting and [ADR-0005](adr/0005-inter-pane-text-passing.md) the boundary.
+
 ## Keyboard
 
 | Action | macOS binding |
@@ -457,6 +464,11 @@ treating these features as field-verified:
   added to the pane the user is looking at stays in the background, and the
   Markdown textarea, the memo and a native browser page keep their draft and
   focus while the viewer opens or a split is made.
+- macOS `mast read` and the `mast ls` AGENT column, from a mast tab: with `paneRead` off, `mast read`
+  fails with `disabled`; with it on, `--lines` 1 and 1000 return the expected count, a bad `--lines`
+  or an empty target exits 2 without a request, and a target in another workspace is `no_match`.
+  The change adds no macOS-only Rust. The shared read path compiles on the Windows development PC,
+  but the macOS build itself was not run there.
 - macOS CLI `mast layout`, `mast open` and `mast diff` from a mast tab, including
   `--pane`, `--split right|down`, a path with spaces, and a relative path that
   contains `..`. Check the exit codes (0, 1, 2) against ADR-0035.

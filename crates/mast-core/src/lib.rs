@@ -6,6 +6,7 @@
 //!   진단은 `command/`의 비공개 모듈로 나뉜다.
 //! - PTY 엔진: [`session`]은 세션과 입출력을 관리한다. 내부 `flow`는 역압,
 //!   `replay`는 재연결 버퍼, [`osc`]는 출력 스트림의 제어 시퀀스 해석을 맡는다.
+//!   [`screen_text`]는 `mast read` 의 화면 바이트를 마감 안에서 텍스트 줄로 바꾼다.
 //! - 저장과 환경 접근: [`persist`]는 상태 저장·복원, [`record`]는 종료된 탭 기록,
 //!   [`capture`]는 외부 명령의 출력 캡처, [`git`]은 Git 조회, [`wslpath`]는 WSL 경로 변환,
 //!   [`wsl`]은 WSL 준비 상태 진단과 스폰 게이트를 맡는다.
@@ -33,6 +34,7 @@ pub mod presentation;
 pub mod record;
 pub(crate) mod replay;
 pub mod reset;
+pub mod screen_text;
 pub mod send;
 pub mod session;
 pub mod update;

@@ -25,8 +25,10 @@ it from your desk or your phone. A native Apple Silicon build is available too.
   Claude Code, Codex, OpenCode or Antigravity CLI session, or turn on `autoResume` to have agents that
   were still running relaunch by themselves, one tab at a time.
 - **Agents can work together.** Inside a mast terminal, `mast ls` lists the tabs in the workspace
-  and `mast send` types into another one, so one agent can hand work to another. `mast open` and
-  `mast diff` show a file or a Git diff in a viewer pane, and `mast layout` reports the panes.
+  with each tab's agent state, and `mast send` types into another one, so one agent can hand work to
+  another. With `mast config set paneRead true`, `mast read` returns the last lines of another tab's
+  screen; it stays off until you turn it on. `mast open` and `mast diff` show a file or a Git diff in
+  a viewer pane, and `mast layout` reports the panes.
 - **One executable.** No installer, no setup wizard. `Ctrl+Shift+R` reloads the window without
   stopping your shells or agents.
 
@@ -93,7 +95,7 @@ themselves.
 
 **Does not work:** Claude Code, Codex and OpenCode status; Windows notifications (Antigravity CLI has
 no "waiting for you" signal, so it never notifies in this mode); the **Changes** viewer, the folder
-browser and Ctrl+click on file paths; `mast ls`, `send`, `open`, `diff`, `config` and `layout`;
+browser and Ctrl+click on file paths; `mast ls`, `send`, `read`, `open`, `diff`, `config` and `layout`;
 `Up` for the resume command (it is only printed); cmd tabs. The notepad and the built-in browser tab are still available. The phone remote is
 too, but its use with PowerShell tabs has not been checked on a real PC yet.
 
@@ -163,13 +165,15 @@ mast config                             # show every setting
 mast config set fontSize 15
 mast config set autoResume true         # relaunch agents that were running at quit
 mast config set theme light             # light colors after a restart (default: dark)
+mast config set paneRead true           # let programs read other tabs' screens in their workspace with mast read (default: off)
 mast config set remote                  # turn on Local HTTP phone access (port 7331)
 mast config reset fontSize
 ```
 
 Settings live in `%AppData%\app.mast.desktop\settings.json` and take effect after you **quit mast
 completely and open it again** (`Ctrl+Shift+R` is not enough). Quitting ends running terminal
-processes, so finish your work first. [All settings](docs/SETTINGS.md).
+processes, so finish your work first. `paneRead` is the exception: it applies to the next `mast read`.
+[All settings](docs/SETTINGS.md).
 
 ## Keyboard shortcuts
 

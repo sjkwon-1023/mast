@@ -709,6 +709,11 @@ pub struct UiSettings {
     /// 터미널·셸 시작 색의 테마 — `"dark"` 또는 `"light"`. 없음·`null` 은 dark 다. 부팅 때 한 번만
     /// 읽어 셸 시작 색·OSC 색 질의 응답·프런트 팔레트가 모두 같은 값을 쓴다 ([`crate::host::light_theme`]).
     pub theme: Option<String>,
+    /// 다른 터미널 탭의 화면을 `mast read` 로 읽게 할지. 없음·`null`·`false` 는 꺼짐이다. 부팅 때가 아니라
+    /// 읽기 요청마다 [`read_ui_settings`] 로 다시 읽으므로 바꾸면 재시작 없이 다음 요청부터 반영된다.
+    /// 프론트로는 보내지 않는다 (읽기 경로만 쓴다).
+    #[serde(skip_serializing)]
+    pub pane_read: Option<bool>,
 }
 
 impl UiSettings {
@@ -1847,6 +1852,29 @@ mod tests {
         apply_boot_theme(&mut file_without_key, true);
         let serialized = serde_json::to_value(file_without_key).unwrap();
         assert_eq!(serialized["theme"], "light");
+    }
+
+    #[test]
+    fn pane_read_reads_a_boolean_and_leaves_absent_or_null_unset() {
+        assert_eq!(parse_ui_settings("{}", path()).unwrap().pane_read, None);
+        assert_eq!(parse_ui_settings(r#"{"paneRead": null}"#, path()).unwrap().pane_read, None);
+        assert_eq!(parse_ui_settings(r#"{"paneRead": false}"#, path()).unwrap().pane_read, Some(false));
+        assert_eq!(parse_ui_settings(r#"{"paneRead": true}"#, path()).unwrap().pane_read, Some(true));
+    }
+
+    #[test]
+    fn pane_read_rejects_other_types_and_fails_the_whole_file() {
+        for text in [r#"{"paneRead": 1}"#, r#"{"paneRead": "true"}"#, r#"{"paneRead": ["true"]}"#] {
+            assert!(parse_ui_settings(text, path()).is_err(), "{text}");
+        }
+        assert!(parse_ui_settings(r#"{"paneRead": true, "fontSize": 5}"#, path()).is_err());
+    }
+
+    #[test]
+    fn pane_read_never_reaches_the_frontend_payload() {
+        let settings = parse_ui_settings(r#"{"paneRead": true}"#, path()).unwrap();
+        let serialized = serde_json::to_value(settings).unwrap();
+        assert!(serialized.get("paneRead").is_none());
     }
 
     #[test]

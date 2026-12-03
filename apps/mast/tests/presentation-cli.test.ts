@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,15 +38,17 @@ def answer(sequence):
     os.replace(partial, reply_path)
 b._write_terminal = answer
 def run_main(argv):
-    out, err = io.StringIO(), io.StringIO()
+    # read 는 표준 출력의 바이트 버퍼에 쓰므로 .buffer 가 있는 텍스트 래퍼로 가로챈다.
+    out, err = io.TextIOWrapper(io.BytesIO(), encoding="utf-8"), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             status = p.main(argv)
         except SystemExit as exit_:
             status = exit_.code
+    out.flush()
     return {
         "status": status,
-        "stdout": out.getvalue(),
+        "stdout": out.buffer.getvalue().decode("utf-8"),
         "stderr": err.getvalue(),
         "sent": len(sent),
         "replyDirRemoved": all(not pathlib.Path(path).parent.exists() for path in paths),
@@ -347,6 +349,156 @@ print(json.dumps({"statuses": [r["status"] for r in results], "errors": [json.lo
   });
 });
 
+describe("presentation CLI read", () => {
+  const LINES = { tab: 42, lines: ["alpha", "beta"] };
+  const READ_REQUEST = String.raw`
+kind, _, payload = sent[-1].rstrip(b"\x07").split(b";")[2].partition(b":")
+request = json.loads(base64.b64decode(payload))
+`;
+
+  it("parses the target and the line count, default 100 and 1 to 1000", () => {
+    assertions(`
+def req(argv): return p.make_request(p.parse_args(argv))
+assert req(["read", "#42"]) == {"target": "#42", "lines": 100}
+assert req(["read", "--lines", "5", "#42"]) == {"target": "#42", "lines": 5}
+assert req(["read", "--lines", "1000", "x"]) == {"target": "x", "lines": 1000}
+assert req(["read", "--lines", "1", "x"]) == {"target": "x", "lines": 1}
+`);
+  });
+
+  it("rejects a missing or empty target and a bad --lines with exit 2 before anything is sent", () => {
+    assertions(`
+import io
+cases = [
+    ["read"],
+    ["read", ""],
+    ["read", "   "],
+    ["read", "--lines", "0", "#1"],
+    ["read", "--lines", "1001", "#1"],
+    ["read", "--lines", "1.5", "#1"],
+    ["read", "--lines", "x", "#1"],
+    ["read", "--lines", "-1", "#1"],
+    ["read", "--lines", "", "#1"],
+]
+for argv in cases:
+    before = len(sent)
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            p.main(argv)
+        except SystemExit as exit_:
+            assert exit_.code == 2, (argv, exit_.code)
+        else:
+            raise AssertionError(("accepted", argv))
+    assert len(sent) == before, argv
+`, { MAST: "1" });
+  });
+
+  it("sends the read kind with the target and the line count", () => {
+    const outcome = inProcess<Outcome & { request: unknown }>(`
+${reply(JSON.stringify({ result: LINES }))}
+out = run_main(["read", "--lines", "5", "#42"])
+${READ_REQUEST}
+assert kind == b"read", kind
+print(json.dumps({**out, "request": request}))
+`, { MAST: "1" });
+    expect(outcome).toMatchObject({ status: 0, sent: 1, replyDirRemoved: true });
+    expect(outcome.request).toEqual({ target: "#42", lines: 5 });
+  });
+
+  it("prints each line with a newline and no JSON, and nothing for zero lines", () => {
+    const lines = inProcess(`
+${reply(JSON.stringify({ result: LINES }))}
+print(json.dumps(run_main(["read", "#42"])))
+`, { MAST: "1" });
+    expect(lines).toMatchObject({ status: 0, stderr: "", sent: 1, replyDirRemoved: true });
+    expect(lines.stdout).toBe("alpha\nbeta\n");
+
+    const none = inProcess(`
+${reply(JSON.stringify({ result: { tab: 42, lines: [] } }))}
+print(json.dumps(run_main(["read", "#42"])))
+`, { MAST: "1" });
+    expect(none).toMatchObject({ status: 0, stdout: "", stderr: "" });
+  });
+
+  it("passes each server error through unchanged with exit 1, including how the user turns reading on", () => {
+    const cases: [string, string][] = [
+      ["disabled", "reading another pane is off; the user can turn it on by running 'mast config set paneRead true' in a terminal"],
+      ["no_match", "no running terminal tab matches the target"],
+      ["ambiguous", "2 running terminal tabs match the target; use #<id>"],
+      ["too_slow", "converting this tab's output took too long; a smaller --lines will not help"],
+      ["io_error", "cannot parse settings.json: paneRead must be a boolean"],
+    ];
+    for (const [code, message] of cases) {
+      const outcome = inProcess(`
+${reply(JSON.stringify({ error: { code, message } }))}
+print(json.dumps(run_main(["read", "#42"])))
+`, { MAST: "1" });
+      expect(outcome, code).toMatchObject({ status: 1, stdout: "", sent: 1, replyDirRemoved: true });
+      expect(JSON.parse(outcome.stderr), code).toEqual({ error: { code, message } });
+    }
+  });
+
+  it("ends with exit 0 and no error when the reader closes the pipe first, as with mast read | head", async () => {
+    // run_main 은 표준 출력을 StringIO 로 바꾸므로, 실제 파이프에 쓰도록 main 을 직접 부른다.
+    // 800 KB 의 회신은 자식 안에서 만든다. 인자로 넘기면 한 인자 한도(128 KiB)를 넘는다.
+    const body = `
+REPLY = json.dumps({"result": {"tab": 42, "lines": ["x" * 100] * 8000}})
+sys.exit(p.main(["read", "#42"]))
+`;
+    const child = spawn("python3", ["-c", `${PRELUDE}\n${body}`, HELPER], {
+      env: { PATH: process.env.PATH ?? "", MAST: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    // 자식이 쓰기 전에 읽는 쪽을 닫는다. 자식의 첫 쓰기는 EPIPE 를 받는다.
+    child.stdout.destroy();
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    expect(status).toBe(0);
+    expect(stderr).toBe("");
+  });
+
+  it("writes the lines as UTF-8 bytes even when the stdout text encoding is not UTF-8", () => {
+    const body = `
+REPLY = json.dumps({"result": {"tab": 42, "lines": ["한글 줄", "beta"]}}, ensure_ascii=False)
+sys.exit(p.main(["read", "#42"]))
+`;
+    const result = spawnSync("python3", ["-c", `${PRELUDE}\n${body}`, HELPER], {
+      env: { PATH: process.env.PATH ?? "", MAST: "1", PYTHONIOENCODING: "ascii" },
+      timeout: 30_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr.toString()).toBe(0);
+    expect(result.stderr.toString()).toBe("");
+    expect(result.stdout).toEqual(Buffer.from("한글 줄\nbeta\n", "utf8"));
+  });
+
+  it("times out with exit 1 and a read-specific message that says nothing was read", () => {
+    const outcome = inProcess(`
+ticks = iter([0.0, 0.0] + [100.0] * 5)
+b.time.monotonic = lambda: next(ticks)
+print(json.dumps(run_main(["read", "#42"])))
+`, { MAST: "1" });
+    expect(outcome).toMatchObject({ status: 1, stdout: "", sent: 1, replyDirRemoved: true });
+    const error = JSON.parse(outcome.stderr).error;
+    expect(error.code).toBe("timeout");
+    expect(error.message).toContain("Nothing was read");
+    expect(error.message).not.toContain("already taken effect");
+  });
+
+  it("turns a reply over 1 MiB into too_large with the read wording", () => {
+    const outcome = inProcess(`
+prefix = '{"result":{"tab":42,"lines":["'
+suffix = '"]}}'
+REPLY = prefix + "x" * (1024 * 1024 + 1 - len(prefix) - len(suffix)) + suffix
+assert len(REPLY.encode()) == 1024 * 1024 + 1
+print(json.dumps(run_main(["read", "#42"])))
+`, { MAST: "1" });
+    expect(outcome).toMatchObject({ status: 1, stdout: "", sent: 1, replyDirRemoved: true });
+    expect(JSON.parse(outcome.stderr).error).toEqual({ code: "too_large", message: "read reply exceeds 1 MiB" });
+  });
+});
+
 linuxSuite("presentation CLI through a pseudo-terminal without a controlling tty", () => {
   it("reaches the app through the tty fallback and returns its result", () => {
     const { home } = installedHome("fallback");
@@ -380,6 +532,41 @@ linuxSuite("presentation CLI through a pseudo-terminal without a controlling tty
     const diff = viaPty(["bash", cli, "diff"], home, { env, replies });
     expect(diff.status).toBe(0);
     expect(diff.queries[0].request).toEqual({ action: "diff", path: home });
+  });
+
+  it("the assembled mast CLI routes read to the installed helper and prints its lines", () => {
+    const { home, cli } = installedHome("read");
+    const env = { MAST: "1", MAST_TAB: "7" };
+    const replies = { read: JSON.stringify({ result: { tab: 42, lines: ["alpha", "beta"] } }) };
+
+    const read = viaPty(["bash", cli, "read", "--lines", "5", "#42"], home, { env, replies });
+    expect(read.status).toBe(0);
+    expect(read.stdout).toBe("alpha\nbeta\n");
+    expect(read.queries).toEqual([{ kind: "read", request: { target: "#42", lines: 5 } }]);
+
+    const usage = viaPty(["bash", cli, "read"], home, { env });
+    expect(usage.status).toBe(2);
+    expect(usage.stderr).toContain("usage: mast read [--lines N] <target>");
+    expect(usage.queries).toEqual([]);
+  });
+
+  it("the assembled ls adds an AGENT column before COMMAND and shows ? for a reply without agentStatus", () => {
+    const { home, cli } = installedHome("agent");
+    const env = { MAST: "1", MAST_TAB: "7" };
+    const tabs = JSON.stringify({
+      self_tab: 7,
+      tabs: [
+        { tab: 42, title: "shell", workspaceName: "work", status: "running", agentStatus: "needsInput" },
+        { tab: 43, title: "old", workspaceName: "work", status: "exited" },
+      ],
+    });
+
+    const ls = viaPty(["bash", cli, "ls"], home, { env, replies: { "list-tabs": tabs } });
+    expect(ls.status).toBe(0);
+    const [header, first, second] = ls.stdout.trimEnd().split("\n").map((line) => line.trim().split(/\s+/));
+    expect(header).toEqual(["TAB", "TITLE", "WORKSPACE", "STATUS", "AGENT", "COMMAND"]);
+    expect(first.slice(0, 5)).toEqual(["#42", "shell", "work", "running", "needsInput"]);
+    expect(second.slice(0, 5)).toEqual(["#43", "old", "work", "exited", "?"]);
   });
 
   it("the assembled mast CLI rejects a missing path with exit 2 and sends nothing", () => {
@@ -421,6 +608,7 @@ describe("presentation CLI installed help and id", () => {
     expect(help.stdout).toContain("\n  mast open [--pane ID | --split ID right|down] [--] <path>\n");
     expect(help.stdout).toContain("show a file in a Mast viewer pane (mast-open opens Windows apps instead)");
     expect(help.stdout).toContain("\n  mast ls ");
+    expect(help.stdout).toContain("\n  mast read [--lines N] <target>");
     expect(help.stdout).toContain("\n  mast id ");
   });
 

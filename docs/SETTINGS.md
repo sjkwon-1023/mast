@@ -30,6 +30,7 @@ mast config reset theme                  # back to dark (asks about agent themes
 mast config set log true
 mast config set showTabIds false         # hide the #id badges on tab titles
 mast config set autoResume true          # run restored agents' resume commands on their own
+mast config set paneRead true            # let programs read other tabs' screens in their workspace with mast read
 mast config set remote                    # enable on 7331
 mast config set remote true --port 7441   # enable on 7441
 mast config set remote --port 7441        # same, true is optional
@@ -37,6 +38,7 @@ mast config set remote false              # remove remote, disabling it after re
 mast config reset fontSize                # remove this override
 mast config reset showTabIds              # back to the default (shown)
 mast config reset autoResume              # back to the default (off)
+mast config reset paneRead                # back to the default (off)
 mast config reset remote                  # disable phone access
 mast config set browser.enabled false     # 브라우저 비활성화
 mast config reset browser.enabled         # 기본값 true로 복원
@@ -218,6 +220,33 @@ In the Windows PowerShell mode `mast config` is not available, so add `"autoResu
 `settings.json` by hand. There only Antigravity CLI is resumed (`agy --conversation <id>`), the hint is
 printed but not put into the PowerShell history, and the queue has no busy-machine wait because Windows has
 no load average. See [ADR-0037](adr/0037-powershell-mode.md) amendment 2026-11-17.
+
+## `paneRead`
+
+Default **false** (off). `true` lets programs that print into one terminal tab read the last lines of another
+running terminal tab's screen in the same workspace with `mast read [--lines N] <target>`. Any output that
+reaches a tab can make that request, so an agent is not the only possible reader. While it is off, every
+`mast read` fails with `disabled`, and the error says the user can turn it on from a terminal. Your own tab
+and other workspaces are never readable. `true` and `false` are the only values; JSON `null` counts as unset,
+and any other type is an error that stops the whole file from loading.
+
+**Turning it on asks first.** `mast config set paneRead true` asks `[y/N]` in a terminal and saves only on
+`y` or `yes`; a refusal changes nothing. Run without a terminal (a pipe, or an agent's non-terminal shell),
+it exits 1 and changes nothing. `set paneRead false` and `reset paneRead` do not ask. This is not a permission
+boundary: a program running as your user can edit `settings.json` directly, and a tool that drives a terminal
+can answer the question. The prompt is there so that turning it on is a deliberate step.
+
+**This is the one key read on each request, not once at boot** (the exception to the boot-time rule
+above): mast reads `settings.json` every time a read is asked for, so `mast config set paneRead false` stops
+the next read with no restart. That is also why the confirmation sits on the turning-on side. If the file
+cannot be read or does not validate at that moment, the read fails with `io_error` and the message gives
+the reason; it is not treated as on or off. `mast config` reports that it applies to the next read request,
+and it does not ask for a restart.
+
+The setting does not change the screen, the tab, or `mast ls`. Reading never writes to the tab. Lines
+are what mast's terminal model reconstructs from the retained output, so they can differ from the screen
+(see [ADR-0005](adr/0005-inter-pane-text-passing.md)). In the Windows PowerShell mode `mast config` is not
+available and `mast` accepts only `update`, so the key has no effect there.
 
 ## `browser.enabled`
 
