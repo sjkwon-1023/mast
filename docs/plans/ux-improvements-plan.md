@@ -85,23 +85,36 @@
 
 - `theme`: `"dark"` | `"light"`. 없거나 `null` 이면 dark. 그 밖의 값·타입은 설정 오류(다른 키와 같이 시작 실패).
 - **부팅 값 고정**: 앱이 시작할 때 읽은 값이 다시 실행할 때까지의 실행값이다. 프런트 색(CSS·xterm), OSC 10/11 질의 응답(`sink.rs`),
-  새 셸의 시작 색(`launch.sh`, PowerShell 통합)이 모두 그 값을 쓴다. `get_ui_settings` 는 파일이 바뀌어도 부팅 값을 돌려준다
+  새 셸의 시작 색(`scripts/wsl/launch.sh`, `scripts/macos/launch.sh`)이 모두 그 값을 쓴다. PowerShell 통합 스크립트는 시작 색을 내지 않으므로 그대로 둔다. `get_ui_settings` 는 파일이 바뀌어도 부팅 값을 돌려준다
   (`browser`·`windowsShell` 선례). 살아 있는 셸의 stdin 에 색 명령을 넣지 않는다.
+  예외(받아들인 한계): 실행 중 `settings.json` 을 읽을 수 없게 되면 다음 리로드에서 `get_ui_settings` 가 실패해 화면은 기본값(dark)으로 그려지고
+  셸 색·질의 응답은 부팅 값으로 남는다. 설정 오류가 화면에 표시되고, 파일을 고쳐 리로드하면 돌아온다 (ADR 에 적는다).
 - dark 는 지금 값 그대로다 (fg `#cccccc`, bg `#1e1e1e`, ANSI 16색·CSS 변수 불변). light 시작값: 앱 bg `#ffffff`, panel `#f3f3f3`,
   fg `#24292f`, muted `#57606a`, border `#8c959f`, accent `#005fb8`, error `#a1260d`, warn `#7a4b00`; 터미널 fg `#24292f`, bg `#ffffff`,
   선택 `#b6d7ff`. light 의 글자/배경 조합은 대비를 값으로 계산해 본문 4.5:1 에 못 미치면 조정한다.
+  light 의 터미널 ANSI 16색은 GitHub Light 의 터미널 팔레트를 시작값으로 하고, 배경 대비가 기본 8색 4.5:1·밝은 8색 3:1 이상임을
+  테스트로 고정한다 (흰 배경에서 `white`·`brightWhite` 도 읽혀야 한다).
 - 에이전트의 테마 (사용자 결정 2026-12-03: 자동 대비 보정은 넣지 않는다. 에이전트는 mast 에서만 쓴다):
   `mast config set theme <값>`(과 `reset theme`)은 저장한 뒤 (1) 앱을 다시 실행해야 적용된다고 알리고 (2) Claude Code·Codex·
-  Antigravity CLI 의 테마도 같은 쪽으로 바꿀지 묻는다. 동의했을 때만 바꾼다. 입력이 터미널이 아니면(에이전트가 명령을 실행한 경우)
-  묻지 않고 바꾸지도 않으며, 바꾸는 방법만 출력한다.
-  - 실제 변경은 실행 중인 에이전트가 자기 설정 파일을 다시 쓰는 것과 겹치지 않는 시점에 한다 (다음 mast 시작 때 에이전트가 뜨기 전이
-    후보다 — 테마는 어차피 재시작 뒤에 적용된다). 동의는 그때까지 남는 형태로 기록한다.
-  - 에이전트마다 그 에이전트가 지원하는 방법으로만 바꾼다. 지원하는 설정이 없는 에이전트는 추측으로 파일을 고치지 않고, 바꾸지
-    못했다고 알린다. 에이전트별 결과(바꿈·이미 같음·지원 안 함·실패)를 사용자가 볼 수 있어야 한다.
-  - 착수 전에 확인할 것 (2026-12-03 이 PC 에서 본 것): Claude Code 는 `/config` 로 테마를 바꾸고 `claude --help` 에 설정 하위 명령이
-    없다. `~/.claude.json`(약 290KB, 실행 중 계속 다시 쓰이는 상태 파일)에 `theme` 값이 없다. Codex 0.172 의 `~/.codex/config.toml` 에는
-    테마 항목이 없고 Codex 는 터미널 배경색 질의로 맞춘다. Antigravity CLI(`~/.gemini/antigravity-cli/`)에서는 테마 설정을 찾지 못했다.
-    각 에이전트의 공식 문서로 지원 방법을 확인한 뒤 구현한다.
+  Antigravity CLI 의 테마도 같은 쪽으로 바꿀지 묻는다 (실제로 바뀔 수 있는 것은 Claude Code 와 Antigravity CLI 이고, 질문이 Codex 는 바뀌지 않는다고 함께 알린다).
+  동의했을 때만 바꾼다. 표준 입력이 터미널이 아니면 묻지 않고 바꾸지도 않으며, 그 사실을 출력한다. 판정은 표준 입력의 터미널 여부 하나다 —
+  명령을 PTY 로 돌리는 에이전트 도구에서는 질문이 나올 수 있다.
+  - 바꾸는 방법 (2026-12-03 각 에이전트의 공식 문서와 이 PC 의 파일로 확인):
+    - Claude Code: `~/.claude/settings.json` 의 `theme`. 문서는 테마를 이 파일에 저장되는 사용자 설정으로 적는다. 값은 `dark`·`light`·
+      `dark-daltonized`·`light-daltonized`·`dark-ansi`·`light-ansi`, 그리고 `auto`, `custom:<slug>`. 설정 파일은 감시되어 실행 중에도 반영된다.
+    - Antigravity CLI: `~/.gemini/antigravity-cli/settings.json` 의 `colorScheme`. 기본 `terminal`(터미널 색을 쓴다). 그 밖에 `light`·`dark`·
+      `solarized light`·`solarized dark`·`colorblind-friendly light`·`colorblind-friendly dark`·`tokyo night`.
+    - Codex: light/dark 설정이 없다 (`[tui] theme` 은 구문 강조 테마다). 바꾸지 않고 그렇게 알린다.
+  - 값 규칙: 지금 값에 반대쪽 낱말(`dark`/`light`)이 있으면 그 낱말만 바꾼다 (`dark-daltonized` → `light-daltonized`,
+    `solarized dark` → `solarized light`). 이미 같은 쪽이면 그대로 둔다. 어느 쪽도 아닌 값(`auto`, `custom:…`, `terminal`, `tokyo night`)은
+    건드리지 않는다. Antigravity CLI 는 키가 없으면 기본값 `terminal` 로 본다. Claude Code 는 키가 없으면 목표 값을 명시적으로 쓴다 —
+    문서상 그때는 옛 `~/.claude.json` 의 값이 쓰일 수 있어 지금 값을 단정할 수 없다 (옛 파일은 읽지도 고치지도 않는다).
+  - 설정 파일이 없으면 만들지 않는다. 내용이 JSON 객체가 아니면 건드리지 않는다. 심볼릭 링크면 링크를 유지하고 가리키는 파일을 고친다.
+    다른 키와 키 순서를 보존하고 원자적으로 저장한다. 교체 직전에 파일이 읽을 때와 같은지 확인해, 바뀌었으면 덮어쓰지 않고 실패로 알린다 (에이전트가 참여하는 lock 이 없으므로 최선의 보호다). 저장은 2칸 들여쓰기 JSON 으로 다시 쓴다 (문서에 밝힌다).
+  - 변경은 동의 즉시 CLI 가 한다. 에이전트 설정 파일은 CLI 가 도는 WSL·macOS 홈에 있고, Claude Code 의 테마 파일은 실행 중 계속
+    다시 쓰이는 상태 파일(`~/.claude.json`)이 아니다. 실행 중인 Claude Code 는 바로 바뀌므로, mast 를 다시 실행하기 전까지 터미널 색과
+    어긋날 수 있음을 알린다. (이전 판의 "다음 mast 시작 때 적용"은 이 확인으로 필요 없어졌다.)
+  - 에이전트별 결과(바꿈·이미 같음·그대로 둠·파일 없음·지원 안 함·실패)를 출력한다. PowerShell 모드에는 `mast config` 가 없어 이 기능도 없다.
 - macOS 의 셸 시작 색 출력은 선택된 테마와 어긋나지 않아야 한다 (같은 색을 내거나, 내지 않는다 — 구현 때 `scripts/macos/tests` 기대값과 함께 정한다).
 - 글꼴 등 다른 키의 리로드 반영은 이 묶음에서 바꾸지 않는다. §10 에 실기 확인 항목을 넣고, `docs/SETTINGS.md` 의 "재시작 필요" 문구는
   사용자가 실기로 확인한 키에 대해서만 뒤에 고친다.
@@ -248,12 +261,13 @@ ARM64 clippy 와 나머지 필터는 PR CI 가 본다. 셸·CLI 스크립트를 
 - 목표: 설정부터 셸 시작 색·색 질의 응답·터미널까지 같은 테마로 시작한다.
 - 선행: PR C.
 - 소유 파일: `apps/mast/src-tauri/src/commands.rs`, `main.rs`, `state.rs`(부팅 값 보관에 필요하면), `host.rs`, `sink.rs`,
-  `platform/macos.rs`; `scripts/wsl/launch.sh`, `scripts/macos/launch.sh`, `scripts/win/powershell-integration.ps1`;
+  `platform/macos.rs`; `scripts/wsl/launch.sh`, `scripts/macos/launch.sh`;
   `scripts/wsl/mast-config.py`; `src/infrastructure/backend.ts`, `features/terminal/settings.ts`, `app/main.ts`; 관련 테스트
   (`apps/mast/tests/config-cli.test.ts`, `scripts/macos/tests/`, `scripts/win/tests/`), 새 테스트 `features/terminal/settings.test.ts`.
 - 변경 동작: K3 의 `theme` 검증·부팅 고정·전달, `mast config` 지원, 셸 시작 색과 OSC 질의 응답을 선택된 테마로 맞춘다. 새 세션·복원 세션·
   Restart 모두 같은 값을 쓴다.
-- 완료 조건: 잘못된 값 거부, 알 수 없는 키 보존, 설정 CLI 의 원자 저장·lock 회귀 없음. 시작 표식이 첫 출력이라는 기존 계약 유지.
+- 완료 조건: 잘못된 값 거부, 알 수 없는 키 보존, 설정 CLI 의 원자 저장·lock 회귀 없음. 설치 스크립트 버전(`provision.rs` 의 `SETUP_VERSION`)을 올려
+  기존 WSL 설치에 새 설정 헬퍼가 다시 깔리게 한다 (헬퍼나 CLI 를 바꾸는 뒤 PR 도 같다). 시작 표식이 첫 출력이라는 기존 계약 유지.
   fg/bg 값이 Rust 와 TS 사이에서 어긋나지 않음을 테스트로 묶는다. 테마를 바꿀 때의 안내·질문과 에이전트 테마 변경(K3)을
   테스트한다: 동의 없음·터미널 아님이면 에이전트 설정이 그대로다. 실행 중 설정 감시·세션별 테마 캐시가 없다.
 - 로컬 게이트: 공통 명령 + macOS 파이썬 테스트 3종 + Windows clippy + `cargo.exe test … commands::tests`·`host::tests`·`sink::tests`.
@@ -266,7 +280,8 @@ ARM64 clippy 와 나머지 필터는 PR CI 가 본다. 셸·CLI 스크립트를 
   기존 테스트; `README.md`, `docs/SETTINGS.md`, `docs/adr/0023-command-line-settings.md`, 새 ADR(테마의 색 동기화와 부팅 고정 이유,
   번호는 그때의 다음 번호), `docs/WINDOWS-BUILD.md` §10.
 - 변경 동작: 루트 선택자 하나로 dark(기본)/light 를 가른다. `styles.css` 의 색 리터럴을 테마 토큰으로 옮긴다(QR 의 흑백처럼 뜻이 있는
-  색은 그대로). 구문 강조는 선택된 테마의 스타일 하나만 지연 로드한다(light 는 `highlight.js/styles/vs.css`). 폰 번들은 건드리지 않는다.
+  색은 그대로). 구문 강조는 선택된 테마의 스타일 하나만 지연 로드한다(light 는 `highlight.js/styles/github.css` — `vs.css` 는 흰 배경에서 일부 색의 대비가 낮다. `github.css` 에서 4.5:1 에 못 미치는 토큰 색은 light 에서만 덮어쓴다).
+  글자 밑에 깔리는 hover·활성 배경은 테두리 색과 다른 토큰을 쓴다 (light 의 테두리 색은 배경으로 쓰기에 어둡다). 폰 번들은 건드리지 않는다.
 - 완료 조건: light 팔레트의 글자/배경 조합 대비를 값으로 계산한 테스트. 설정을 받기 전 dark 로 잠깐 그려지는지 확인하고, 그렇다면
   §10 에 한계로 적거나 첫 그리기 전에 적용한다(더 작은 쪽). 처음 열지 않은 뷰어·하이라이터는 로드되지 않는다.
 - 로컬 게이트: 공통 명령.

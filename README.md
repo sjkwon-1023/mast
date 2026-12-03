@@ -131,6 +131,9 @@ the line above, because a zip downloaded in a browser is blocked by Gatekeeper. 
 - **Find in terminal** — `Alt+Shift+F` (`⌘F` on macOS) searches the active terminal's output.
 - **Shortcut and command list** — `Alt+Shift+/` (`⌘/` on macOS) opens a small window that lists the
   shortcuts and `mast` commands; it stays open while you keep working.
+- **Dark and light theme** — dark by default; `mast config set theme light` switches the app,
+  the terminal and the new shells' colors after a restart, and can switch Claude Code and
+  Antigravity CLI to match.
 - **Agent status and notifications** — running / needs input / done per tab, the agent's last
   message on the workspace card, and a Windows notification when a tab starts waiting.
   Clicking that notification while mast is running opens its tab.
@@ -159,6 +162,7 @@ Change settings from a mast terminal:
 mast config                             # show every setting
 mast config set fontSize 15
 mast config set autoResume true         # relaunch agents that were running at quit
+mast config set theme light             # light colors after a restart (default: dark)
 mast config set remote                  # turn on Local HTTP phone access (port 7331)
 mast config reset fontSize
 ```

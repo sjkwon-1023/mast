@@ -63,7 +63,9 @@ class PtyShell(unittest.TestCase):
         raise NotImplementedError
 
     def env(self, zdotdir=None, **overrides):
-        env = dict(os.environ, HOME=str(self.home), PS1="MAST_READY> ")
+        # mast 탭 안에서 돌면 부모가 MAST·MAST_* 표식을 물려주므로, 테스트가 넘기는 값만 남긴다.
+        env = {k: v for k, v in os.environ.items() if k != "MAST" and not k.startswith("MAST_")}
+        env.update(HOME=str(self.home), PS1="MAST_READY> ")
         env.pop("ZDOTDIR", None)
         if zdotdir:
             env["ZDOTDIR"] = str(zdotdir)
@@ -652,8 +654,32 @@ class AutoResumeCases:
                 self.assertEqual(self.agent_log(), [])
 
 
+class ThemeStartCases:
+    """시작 색은 테마 인자 하나로 고른다. `light` 만 라이트이고, 없음·빈 값·그 밖의 값은 dark 와 바이트 단위로 같다.
+    시작 표식은 여전히 첫 출력이다."""
+
+    theme = None
+    DARK = b"\x1b]10;#cccccc\x1b\\\x1b]11;#1e1e1e\x1b\\"
+    LIGHT = b"\x1b]10;#24292f\x1b\\\x1b]11;#ffffff\x1b\\"
+
+    def theme_args(self):
+        return [] if self.theme is None else [self.theme]
+
+    def test_start_colors_follow_only_the_light_theme_argument(self):
+        cases = [(None, self.DARK), ("", self.DARK), ("dark", self.DARK), ("Light", self.DARK), ("light", self.LIGHT)]
+        for theme, colors in cases:
+            with self.subTest(theme=theme):
+                self.theme = theme
+                self.begin("/bin/bash")
+                # 색은 프롬프트보다 먼저 나오므로 표식과 색까지만 기다린다. 프롬프트를 기다리면 PS1 을 덮는
+                # 사용자 전역 bashrc(Ubuntu 의 /etc/bash.bashrc)가 있는 호스트에서 이 테스트가 멈춘다.
+                self.read_until(START_MARK + colors)
+                self.assertTrue(self.output.startswith(START_MARK + colors), self.output[:200])
+                self.kill()
+
+
 @unittest.skipUnless(sys.platform == "darwin", "requires native macOS startup files and zsh")
-class ShellStartup(AutoResumeCases, PtyShell):
+class ShellStartup(AutoResumeCases, ThemeStartCases, PtyShell):
     bash_history = "bash-tab-42"
 
     def setUp(self):
@@ -667,7 +693,7 @@ class ShellStartup(AutoResumeCases, PtyShell):
 
     def command(self, shell, tab, cwd):
         argv = ["/bin/bash", str(self.shell_dir / "launch.sh"), shell, tab, cwd, str(self.home / "settings.json"),
-                self.auto]
+                self.auto, *self.theme_args()]
         return argv, {}
 
     def test_zsh_loads_user_startup_once_and_restores_custom_zdotdir(self):
@@ -891,7 +917,7 @@ print -rN -- "$original" "${seen[@]}"
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "the WSL launcher runs on Linux")
-class WslShellStartup(AutoResumeCases, PtyShell):
+class WslShellStartup(AutoResumeCases, ThemeStartCases, PtyShell):
     bash_history = "tab-42"
     NESTED_GUARDED = (("/bin/bash", "bash"),)
 
@@ -914,7 +940,7 @@ class WslShellStartup(AutoResumeCases, PtyShell):
         body = (ROOT / "scripts/wsl/launch.sh").read_text(encoding="utf-8")
         # wsl.exe 가 $SHELL 을 물려주는 것과 같다. PS1 은 물려주지 않는다. Ubuntu 의 /etc/zsh/zshrc 전역
         # compinit 은 CI 러너의 fpath 권한 때문에 y/n 질문에서 멈추고 래퍼와 무관하므로 끈다.
-        return (["/bin/bash", "-c", body, "mast-wsl", tab, cwd, self.auto],
+        return (["/bin/bash", "-c", body, "mast-wsl", tab, cwd, self.auto, *self.theme_args()],
                 {"SHELL": shell, "PS1": None, "skip_global_compinit": "1"})
 
     def test_bash_login_shell_reports_cwd_and_keeps_tab_env_and_theme_hook(self):

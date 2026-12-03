@@ -626,18 +626,30 @@ fn requester_tab_and_distro(
 
 /// OSC 10/11 색상 질의에 대한 응답 시퀀스 — **테마 3자 동기화 계약**.
 ///
-/// 값은 xterm 프론트의 `TERMINAL_THEME`(`apps/mast/src/features/terminal/settings.ts`)의
-/// foreground `#cccccc` / background `#1e1e1e` 를, ConPTY 색 테이블에 내보내는
-/// `host.rs` 의 `THEME_SYNC` 와 같은 색으로 적은 것이다. **셋 중 하나를 바꾸면
-/// 나머지 둘도 같이 바꾼다** — 갈라지면 질의한 TUI 앱이 실제 배경과 다른 색을
+/// 두 테마의 값은 프론트 팔레트(`apps/mast/src/features/terminal/settings.ts` 의 `DARK_THEME`·`LIGHT_THEME`)의
+/// fg/bg 와, 셸 시작 색(`scripts/wsl/launch.sh`·`scripts/macos/launch.sh` 의 OSC 10/11)과 **같은 색**이다.
+/// **한 테마의 값을 바꾸면 나머지 둘도 같이 바꾼다** — 갈라지면 질의한 TUI 앱이 실제 배경과 다른 색을
 /// 기준으로 자기 색을 골라 입력창이 배경에 묻힌다 (이 기능이 고치려는 그 결함).
+/// `features/terminal/settings.test.ts` 가 세 곳을 소스에서 읽어 대조한다.
 ///
 /// 형식은 xterm 관례인 `rgb:<r>/<g>/<b>` 이고 컴포넌트마다 **4자리**(16bit
 /// 확장 — `cc` → `cccc`), 종결은 ST(`ESC \`)다. Codex 의 `parse_osc_color` 가
 /// 받는 형식이 이것이라 BEL 종결·짧은 자릿수로 줄이지 않는다.
-const COLOR_REPLY_FOREGROUND: &str = "\x1b]10;rgb:cccc/cccc/cccc\x1b\\";
-/// 배경(OSC 11) 응답 — 위 [`COLOR_REPLY_FOREGROUND`] 의 동기화 계약이 그대로 적용된다.
-const COLOR_REPLY_BACKGROUND: &str = "\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\";
+const DARK_REPLY_FOREGROUND: &str = "\x1b]10;rgb:cccc/cccc/cccc\x1b\\";
+const DARK_REPLY_BACKGROUND: &str = "\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\";
+const LIGHT_REPLY_FOREGROUND: &str = "\x1b]10;rgb:2424/2929/2f2f\x1b\\";
+const LIGHT_REPLY_BACKGROUND: &str = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\";
+
+/// 부팅 테마에 맞는 OSC 10/11 응답. 10·11 이 아닌 질의 번호는 `None` 이다.
+fn color_reply(code: u8, light: bool) -> Option<&'static str> {
+    Some(match (code, light) {
+        (10, false) => DARK_REPLY_FOREGROUND,
+        (11, false) => DARK_REPLY_BACKGROUND,
+        (10, true) => LIGHT_REPLY_FOREGROUND,
+        (11, true) => LIGHT_REPLY_BACKGROUND,
+        _ => return None,
+    })
+}
 
 /// OSC 10/11 색상 질의에 **질의를 낸 그 세션의 stdin** 으로 우리 테마 값을 답한다.
 ///
@@ -666,14 +678,13 @@ const COLOR_REPLY_BACKGROUND: &str = "\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\";
 ///
 /// 전송·질의와 같은 무음 계약 — 실패는 stderr 로만 남긴다.
 fn answer_color_query(app: &AppHandle, session: SessionId, code: u8) {
-    let reply = match code {
-        10 => COLOR_REPLY_FOREGROUND,
-        11 => COLOR_REPLY_BACKGROUND,
+    let reply = match color_reply(code, crate::host::light_theme()) {
+        Some(reply) => reply,
         // 코어 파서가 10/11 만 이 이벤트로 만든다 — 다른 값이 오면 계약이 갈라진
         // 것이므로 지어낸 색으로 답하지 않고 드러낸다.
-        other => {
+        None => {
             winlog!(
-                "color query: unsupported code {other} (session={session}); ignored"
+                "color query: unsupported code {code} (session={session}); ignored"
             );
             return;
         }
@@ -744,5 +755,24 @@ mod tests {
         assert_eq!(query_route("presentation:"), QueryRoute::Presentation(""));
         assert_eq!(query_route("presentation"), QueryRoute::Unknown);
         assert_eq!(query_route("list-tabs2"), QueryRoute::Unknown);
+    }
+
+    #[test]
+    fn dark_color_replies_stay_byte_for_byte_the_same() {
+        assert_eq!(color_reply(10, false), Some("\x1b]10;rgb:cccc/cccc/cccc\x1b\\"));
+        assert_eq!(color_reply(11, false), Some("\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\"));
+    }
+
+    #[test]
+    fn light_color_replies_are_the_light_palette() {
+        assert_eq!(color_reply(10, true), Some("\x1b]10;rgb:2424/2929/2f2f\x1b\\"));
+        assert_eq!(color_reply(11, true), Some("\x1b]11;rgb:ffff/ffff/ffff\x1b\\"));
+    }
+
+    #[test]
+    fn only_codes_10_and_11_get_a_color_reply() {
+        for light in [false, true] {
+            assert_eq!(color_reply(12, light), None);
+        }
     }
 }

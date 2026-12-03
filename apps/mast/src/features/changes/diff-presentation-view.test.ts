@@ -100,7 +100,7 @@ describe("diff presentation DOM", () => {
     expect(css).toMatch(/\.changes-list-panel\s*\{[^}]*flex:\s*0 0 min\(24%, 240px\)/s);
     expect(css).toMatch(/\.diff-comparison\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(css).toMatch(/@container changes \(min-width: 960px\)\s*\{\s*\.diff-comparison\s*\{[^}]*repeat\(2, minmax\(0, 1fr\)\)/s);
-    expect(css).toMatch(/\.diff-added\s*\{[^}]*color:\s*#a8ddb5/s);
-    expect(css).toMatch(/\.diff-removed\s*\{[^}]*color:\s*#f2b0ad/s);
+    expect(css).toMatch(/\.diff-added\s*\{[^}]*color:\s*var\(--diff-add-fg\)/s);
+    expect(css).toMatch(/\.diff-removed\s*\{[^}]*color:\s*var\(--diff-del-fg\)/s);
   });
 });

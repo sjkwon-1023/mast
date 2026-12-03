@@ -1,4 +1,5 @@
 import type { LanguageFn } from "highlight.js";
+import { isLightTheme } from "../../../shared/theme";
 import { DEFAULT_HIGHLIGHT_LANGUAGES } from "./settings";
 
 export interface HighlightApi {
@@ -106,10 +107,15 @@ export async function loadHighlighter(language: string): Promise<HighlightApi> {
     return Promise.reject(new Error(`no highlight module for language ${language}`));
   }
   const pending = (async (): Promise<HighlightApi> => {
+    // 선택된 테마의 스타일 하나만 읽는다. 두 import 는 리터럴이어야 빌드가 각각 지연 청크로 나눈다.
+    // light 는 vs.css 의 하늘색(#00b0e8, 흰 배경 2.51:1) 등 토큰이 4.5:1 에 못 미쳐 github.css 를 쓴다.
+    const style = isLightTheme()
+      ? import("highlight.js/styles/github.css")
+      : import("highlight.js/styles/vs2015.css");
     const [core, definition] = await Promise.all([
       import("highlight.js/lib/core"),
       load(),
-      import("highlight.js/styles/vs2015.css"),
+      style,
     ]);
     const hljs = core.default;
     hljs.registerLanguage(language, definition.default);

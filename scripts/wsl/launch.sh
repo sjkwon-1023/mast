@@ -14,9 +14,15 @@ printf '\033]777;mast-started\007'
 # (ms/terminal#17729). Codex 처럼 배경색을 질의해 입력칸 배경을 고르는 앱은 검정 기준으로 색을 골라
 # 우리 배경(#1e1e1e)과 겹친다. set 은 conhost 가 소비해 자기 테이블을 갱신하므로 이후의 질의에
 # 올바른 값으로 답하게 된다. xterm 까지 오지 않아 프론트엔드에는 영향이 없다.
-# 3자 동기화 계약: 이 두 값은 apps/mast/src/features/terminal/settings.ts 의 TERMINAL_THEME,
-# apps/mast/src-tauri/src/sink.rs 의 COLOR_REPLY_FOREGROUND/BACKGROUND 와 같아야 한다. 하나를 바꾸면 셋 다 바꾼다.
-printf '\033]10;#cccccc\033\\\033]11;#1e1e1e\033\\'
+# 3자 동기화 계약: 두 테마의 이 값은 apps/mast/src/features/terminal/settings.ts 의 DARK_THEME·LIGHT_THEME 과
+# apps/mast/src-tauri/src/sink.rs 의 *_REPLY_FOREGROUND/BACKGROUND 와 같아야 한다. 하나를 바꾸면 셋 다 바꾼다.
+# $4 는 테마다. 정확한 light 만 라이트이고 그 밖의 값·빈 값은 dark 다. 테마 값은 데이터로만 읽는다.
+theme=${4-}
+if [ "$theme" = light ]; then
+  printf '\033]10;#24292f\033\\\033]11;#ffffff\033\\'
+else
+  printf '\033]10;#cccccc\033\\\033]11;#1e1e1e\033\\'
+fi
 
 tab=${1-}
 cwd=${2-}
