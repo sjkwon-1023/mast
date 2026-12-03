@@ -1195,9 +1195,9 @@ launch**; the wrapper half reaches only tabs opened after this build, so item 6 
 1. **Codex's input box** — **CLOSED 2026-08-12 as out-of-app.** The release-side probe
    returned an empty reply on the field machine: conhost consumes the OSC 11 query and
    answers no one (not even from its own table), so neither the in-app responder nor the
-   THEME_SYNC set can reach Codex's background probe. Upstream tracking:
+   shell-start OSC 10/11 set can reach Codex's background probe. Upstream tracking:
    openai/codex#19741 (composer pill lost when the color query is blocked). The
-   responder and THEME_SYNC stay — they cost nothing and cover conhost versions that do
+   responder and the shell-start set stay — they cost nothing and cover conhost versions that do
    forward or answer. Original item kept below for machines where the probe answers.
 
 1. (original) **Codex's input box** — open a **new** tab (an existing tab predates this build) and start
@@ -1220,11 +1220,12 @@ launch**; the wrapper half reaches only tabs opened after this build, so item 6 
    - **no such line at all** → the query never left conhost: it intercepted the sequence and
      did not pass it through, so no responder inside the app can ever see it. **That closes
      this item as an out-of-app (conhost) problem** — do not add more app-side responders.
-     The `THEME_SYNC` set on spawn (`host.rs`) stays as the only lever we have there.
+     The shell-start OSC 10/11 set (`scripts/*/launch.sh`) stays as the only lever we have there.
 
-   The responder's reply values live in `sink.rs` (`COLOR_REPLY_FOREGROUND` /
-   `COLOR_REPLY_BACKGROUND`) and are one leg of a three-way contract with `host.rs`'s
-   `THEME_SYNC` and `features/terminal/settings.ts`'s `TERMINAL_THEME` — if you retheme, all three move
+   The responder's reply values live in `sink.rs` (`DARK_REPLY_FOREGROUND` /
+   `DARK_REPLY_BACKGROUND`, and the `LIGHT_REPLY_*` pair for the light theme) and are one leg of a
+   three-way contract with the shell-start OSC 10/11 in `scripts/*/launch.sh` and
+   `features/terminal/settings.ts`'s `DARK_THEME` / `LIGHT_THEME` — if you retheme, all three move
    together.
 
 2. **Workspace isolation of the agent channel** — with tabs open in **two** workspaces, run
@@ -3565,6 +3566,62 @@ keyboard layout and the shell of the tab with each result.
     with Esc. Type a character and record where it goes: the left terminal, the browser address bar, or
     nowhere. The only expected result is that the character does not go into the browser page. Where focus
     lands is decided by the web view, so record it instead of assuming the active pane.
+
+### Unreleased — theme field verification (ADR-0038, ADR-0023 amendment 2026-12-03)
+
+Pending. Nothing below has been run on a device. Record the app build, the Windows version, and
+whether the app was fully quit and started again before each result. Where an expected result is not
+confirmed, write what was seen instead of recording it as expected.
+
+1. **Light and dark surfaces.** With `theme` set to `light` and then to `dark`, check the sidebar, the
+   tab bar, the status line, the terminal, the find bar, the shortcut window, the notepad, the text and
+   Markdown viewers, the diff view, syntax highlighting, and the pairing dialog. Each text must be
+   readable on its background, and the QR code stays black on white in both themes.
+2. **Restart rule.** Run `mast config set theme light` in a WSL tab, then press `Ctrl+Shift+R`. The colors
+   should not change yet. Quit mast completely and start it again; they should change then. Record what
+   the reload actually showed.
+3. **Syntax highlighting.** Open a `.rs` or `.py` file in light, then in dark. The colors follow the theme
+   and the text stays readable in both. Open a file in a language that was not opened yet in the session.
+4. **Start colors and answers.** After the light restart, open a new tab and run `claude`, `codex` and
+   `agy`. Their screens must be readable. Codex's own colors are not changed by mast, so record what its
+   input box shows if it does not read.
+5. **Agent question, yes.** Run `mast config set theme light` in a terminal and answer `y`. Record the line
+   the CLI printed for each agent. Each of these is a normal result, depending on the file: Claude Code
+   `changed theme … -> "light"`, or `unset -> "light"` when the key is missing or `null`; Antigravity CLI
+   `changed colorScheme … -> …` when its value names a side, `left colorScheme "terminal" unchanged` when
+   the key is missing, `null` or `terminal`, and `settings file not found` when the file does not exist.
+   The Codex line reads `Codex: no light/dark theme setting`. After a full restart, the agents' screens are
+   readable. Compare the two files with their earlier copies.
+6. **Agent question, no.** Run `mast config reset theme` and answer `n`, or press Enter. The agents' files
+   must be byte-identical to before the command (compare hashes).
+7. **Running Claude Code.** While Claude Code runs in a tab, answer `y` to the question. Record whether it
+   switches at once. mast's own colors should still show the old theme until the full restart.
+8. **Non-terminal run.** Run `mast config set theme light` from a command that has no terminal (for example
+   `mast config set theme light < /dev/null`). It must not ask and must not change any agent file, and it
+   prints that it did not change them.
+9. **First frame.** Start mast with `theme` set to `light`. Record whether the window shows a dark frame
+   before the light surface appears, and whether the same frame appears on each reload (Ctrl+Shift+R and
+   the automatic reloads). This is a known limit (ADR-0038 decision 7); the expectation that it is absent
+   is not confirmed.
+10. **Font settings.** Change `fontFamily` or `fontSize` in `settings.json`, then press `Ctrl+Shift+R`.
+    Record whether the terminal and viewers show the new font. The docs say restart is needed; this item
+    decides whether that wording must change.
+11. **PowerShell mode.** With `windowsShell` set to `powershell`, set `theme` to `light` and restart. The app
+    surface and the terminal change. `mast config` is not available there, so no agent question appears;
+    edit `settings.json` by hand and record that the agents' files are unchanged.
+12. **Hover contrast.** In light, hover over tabs, folder rows, and buttons (the pane header, the browser
+    toolbar, the changes filter). The text under the pointer must stay readable, and the hover background
+    must be visibly different from the surface around it. Record both. In dark, the hover background must
+    look as it did before this change.
+13. **Cursor character.** In light, move the terminal cursor onto a character (for example, type at a shell
+    prompt and move left). The character under the block cursor must be visible.
+14. **Upgraded install.** On an install whose `~/.mast/` still has `.setup-v28` (the version before this
+    change), update mast and run `mast config set theme light`. It must be accepted, which shows the setup
+    script ran again and refreshed the config helper. Record the message if it is refused.
+15. **Title bar color.** Record the window title bar color in light and in dark, and whether it changes with
+    `theme`. This item is a record only; no expected result is given.
+16. **Ended tab record.** Open the record of a tab that ended under the other theme, and record its colors.
+    This item is a record only; no expected result is given.
 
 ## 11. ARM64 cross-build notes
 

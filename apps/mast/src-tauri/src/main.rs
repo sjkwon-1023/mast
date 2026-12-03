@@ -147,6 +147,7 @@ fn main() {
             let ui = commands::read_ui_settings(&handle).map_err(std::io::Error::other)?;
             let powershell_mode = ui.powershell_mode();
             host::set_powershell_mode(powershell_mode);
+            host::set_light_theme(ui.light_theme());
             let browser_settings = ui.browser.unwrap_or(commands::BrowserSettings {
                 enabled: true,
                 agent_eval: true,

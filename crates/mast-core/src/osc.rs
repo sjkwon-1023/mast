@@ -72,8 +72,9 @@ pub enum OscEvent {
     ///
     /// # 왜 우리가 답하나
     ///
-    /// conhost 가 자기 색 테이블로 먼저 답할 것으로 보고(ms/terminal#17729) `host.rs`
-    /// 의 THEME_SYNC 로 그 테이블만 맞춰 두었지만, 실측에서 **OSC 11 질의에 아무도
+    /// conhost 가 자기 색 테이블로 먼저 답할 것으로 보고(ms/terminal#17729) 그 테이블만
+    /// 맞춰 두었지만(맞추는 일은 지금 `scripts/wsl/launch.sh` 의 OSC 10/11 set 이 한다),
+    /// 실측에서 **OSC 11 질의에 아무도
     /// 응답하지 않았다** (conhost 도, xterm 도). Codex 는 배경색을 못 받으면 입력창
     /// 배경을 그리지 않는다.
     ///
@@ -85,8 +86,8 @@ pub enum OscEvent {
     ///
     /// `rest` 가 정확히 `"?"` 일 때만 이벤트다. 색값을 싣는 set 형태
     /// (`10;#cccccc`)는 종전대로 미감지 — 그대로 xterm 까지 passthrough 된다.
-    /// `host.rs` 의 THEME_SYNC 가 내보내는 set 이 이 경로로 흘러들어도 값이
-    /// TERMINAL_THEME 와 **같으므로** xterm 이 자기 테마를 같은 값으로 다시
+    /// 셸 시작 스크립트(`scripts/*/launch.sh`)가 내보내는 OSC 10/11 set 이 이 경로로 흘러들어도
+    /// 값이 프런트 팔레트(`DARK_THEME`·`LIGHT_THEME`)와 **같으므로** xterm 이 자기 테마를 같은 값으로 다시
     /// 세팅할 뿐 무해하다.
     OscColorQuery { code: u8 },
     /// `CSI ? Pm h` (DECSET) / `CSI ? Pm l` (DECRST) — 실행 중인 프로그램이 켜고
@@ -703,7 +704,7 @@ mod tests {
     #[test]
     fn osc_color_set_not_detected() {
         // set 형태는 감지 대상이 아니다 — 그대로 xterm 까지 passthrough 된다
-        // (host.rs THEME_SYNC 가 내보내는 값도 이 경로다).
+        // (셸 시작 스크립트의 OSC 10/11 set 도 이 경로다).
         assert_eq!(scan(b"\x1b]10;#cccccc\x1b\\"), vec![]);
         assert_eq!(scan(b"\x1b]11;#1e1e1e\x1b\\"), vec![]);
         assert_eq!(scan(b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07"), vec![]);

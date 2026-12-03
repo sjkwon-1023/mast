@@ -62,6 +62,20 @@ pub(crate) fn powershell_mode() -> bool {
     POWERSHELL_MODE.get().copied().unwrap_or(false)
 }
 
+/// 부팅 때 정한 라이트 테마의 프로세스 전역 사본. 셸 시작 색 인자([`bash_argv`], [`crate::platform::macos`])와
+/// 색 질의 응답([`crate::sink`])이 이 값을 본다. 바꾸려면 앱을 다시 시작해야 한다.
+static LIGHT_THEME: OnceLock<bool> = OnceLock::new();
+
+pub(crate) fn set_light_theme(on: bool) {
+    LIGHT_THEME
+        .set(on)
+        .expect("the theme is set once at boot");
+}
+
+pub(crate) fn light_theme() -> bool {
+    LIGHT_THEME.get().copied().unwrap_or(false)
+}
+
 /// WSL 을 쓰는 기능을 PowerShell 모드에서 거부한다. 거부 문구는 영어다 (CLAUDE.md 사용자 문자열 규칙).
 pub(crate) fn require_wsl(feature: &str) -> Result<(), String> {
     check_wsl(powershell_mode(), feature)
@@ -148,7 +162,7 @@ fn spawn_spec(req: &ShellSpawnReq, auto_resume: bool) -> SpawnSpec {
         // 그대로 실행한다 (평가 1회) — 기본 셸이 zsh/fish 인 배포판에서 스크립트가
         // 다른 문법으로 파싱되는 잠재 버그 계열도 함께 제거된다.
         args.push("--exec".to_string());
-        args.extend(bash_argv(req.history_tab, req.cwd.as_deref(), auto_resume));
+        args.extend(bash_argv(req.history_tab, req.cwd.as_deref(), auto_resume, light_theme()));
         SpawnSpec {
             program: "wsl.exe".to_string(),
             args,
@@ -191,11 +205,19 @@ fn spawn_spec(req: &ShellSpawnReq, auto_resume: bool) -> SpawnSpec {
 /// `$3` 은 자동 실행 opt-in 이다 — 켜졌을 때만 `1` 이고 나머지는 빈 값이다. 셸은 정확한
 /// `1` 만 켜짐으로 읽으며, 이 값은 데이터 인자로만 넘어간다.
 ///
-/// 본문의 OSC 10/11 값은 3자 색 동기화 계약의 한 자리다. 같은 값이 `sink.rs` 의
-/// `COLOR_REPLY_*` 와 `TERMINAL_THEME` 에도 있으므로 셋을 함께 바꾼다.
+/// `$4` 는 라이트 테마다 — `light` 일 때만 더한다. dark 는 인자를 더하지 않아 기존 인자 목록과 같다
+/// (launch.sh 는 빈 값과 없는 값을 모두 dark 로 본다).
+///
+/// 본문의 OSC 10/11 값은 3자 색 동기화 계약의 한 자리다. 두 테마의 값은 `sink.rs` 의 `*_REPLY_*` 와
+/// 프론트 팔레트(`features/terminal/settings.ts`)에도 있으므로 셋을 함께 바꾼다.
 #[cfg(windows)]
-fn bash_argv(history_tab: Option<u64>, cwd: Option<&str>, auto_resume: bool) -> Vec<String> {
-    vec![
+fn bash_argv(
+    history_tab: Option<u64>,
+    cwd: Option<&str>,
+    auto_resume: bool,
+    light: bool,
+) -> Vec<String> {
+    let mut argv = vec![
         "bash".to_string(),
         "-c".to_string(),
         include_str!("../../../../scripts/wsl/launch.sh").to_string(),
@@ -203,7 +225,11 @@ fn bash_argv(history_tab: Option<u64>, cwd: Option<&str>, auto_resume: bool) -> 
         history_tab.map(|tab| tab.to_string()).unwrap_or_default(),
         cwd.unwrap_or_default().to_string(),
         if auto_resume { "1" } else { "" }.to_string(),
-    ]
+    ];
+    if light {
+        argv.push("light".to_string());
+    }
+    argv
 }
 
 /// PowerShell 탭 래퍼 본문. 정본은 `scripts/win/powershell-integration.ps1` 이고, 앞에 붙는 네 값
@@ -774,6 +800,35 @@ mod tests {
                     flag.to_string(),
                 ],
                 "autoResume={enabled}"
+            );
+        }
+    }
+
+    /// 라이트 테마만 `$4` 로 `light` 를 넘긴다. dark 는 인자 목록이 지금과 같이 끝난다.
+    #[test]
+    fn light_theme_is_the_fourth_positional_arg_and_dark_adds_nothing() {
+        let dark = bash_argv(Some(7), Some("/home/me/proj"), true, false);
+        assert_eq!(
+            &dark[3..],
+            &[
+                "mast-wsl".to_string(),
+                "7".to_string(),
+                "/home/me/proj".to_string(),
+                "1".to_string(),
+            ]
+        );
+        for auto in [true, false] {
+            let light = bash_argv(Some(7), Some("/home/me/proj"), auto, true);
+            assert_eq!(
+                &light[light.len() - 5..],
+                &[
+                    "mast-wsl".to_string(),
+                    "7".to_string(),
+                    "/home/me/proj".to_string(),
+                    if auto { "1" } else { "" }.to_string(),
+                    "light".to_string(),
+                ],
+                "autoResume={auto}"
             );
         }
     }

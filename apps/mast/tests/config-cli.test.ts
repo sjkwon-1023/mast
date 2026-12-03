@@ -9,7 +9,9 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -33,7 +35,9 @@ import json
 import pathlib
 import sys
 
-helper, encoded_args, settings_path, operation = sys.argv[1:]
+helper, encoded_args, settings_path, operation = sys.argv[1:5]
+# 선택 인자: 터미널 질문에 대한 답. 없으면 질문 경로를 실제 stdin 에 맡긴다 (파이프면 묻지 않는다).
+answer = sys.argv[5] if len(sys.argv) > 5 else None
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("mast_config_test", helper)
 module = importlib.util.module_from_spec(spec)
@@ -41,8 +45,9 @@ spec.loader.exec_module(module)
 if operation == "help":
     print(module.HELP)
     raise SystemExit(0)
+ask = None if answer is None else (lambda question: answer)
 try:
-    result = module.execute(json.loads(encoded_args), pathlib.Path(settings_path))
+    result = module.execute(json.loads(encoded_args), pathlib.Path(settings_path), ask)
 except Exception as exc:
     print("EXC:" + type(exc).__name__ + ":" + str(exc))
     raise SystemExit(0)
@@ -59,12 +64,21 @@ function fixture(): string {
   return join(mkdtempSync(join(ROOT, "case-")), "settings.json");
 }
 
-function invoke(args: string[], path: string): Invocation {
-  const result = spawnSync(
-    PYTHON,
-    ["-c", HARNESS, HELPER, JSON.stringify(args), path, "execute"],
-    { encoding: "utf8", timeout: 5_000 },
-  );
+type InvokeOptions = {
+  // 터미널 질문의 답. 지정하면 그 답을 주고, 생략하면 질문하지 않는 파이프 stdin 이 된다.
+  answer?: string;
+  // 에이전트 설정 파일을 찾는 홈. 테마 테스트는 실제 홈을 절대 건드리지 않도록 항상 지정한다.
+  home?: string;
+};
+
+function invoke(args: string[], path: string, options: InvokeOptions = {}): Invocation {
+  const argv = ["-c", HARNESS, HELPER, JSON.stringify(args), path, "execute"];
+  if (options.answer !== undefined) argv.push(options.answer);
+  const result = spawnSync(PYTHON, argv, {
+    encoding: "utf8",
+    timeout: 5_000,
+    env: options.home === undefined ? process.env : { ...process.env, HOME: options.home },
+  });
   if (result.error) throw result.error;
   return {
     status: result.status,
@@ -486,5 +500,270 @@ describe.skipIf(process.platform !== "linux")("mast config helper", () => {
     const routed = spawnSync("bash", [cli, "config", ...args], { env, encoding: "utf8", timeout: 5_000 });
     expect(routed.status, routed.stderr).toBe(0);
     expect(JSON.parse(routed.stdout)).toEqual(args);
+  });
+});
+
+// 에이전트 테마 파일 경로(홈 기준). 테스트는 임시 홈에서만 읽고 쓴다.
+const claudeSettings = (home: string) => join(home, ".claude", "settings.json");
+const antigravitySettings = (home: string) => join(home, ".gemini", "antigravity-cli", "settings.json");
+
+function tempHome(): string {
+  return mkdtempSync(join(ROOT, "home-"));
+}
+
+function seedAgents(home: string, claude: unknown, antigravity?: unknown): void {
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(claudeSettings(home), typeof claude === "string" ? claude : JSON.stringify(claude, null, 2) + "\n");
+  if (antigravity !== undefined) {
+    mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+    writeFileSync(antigravitySettings(home), typeof antigravity === "string" ? antigravity : JSON.stringify(antigravity, null, 2) + "\n");
+  }
+}
+
+describe.skipIf(process.platform !== "linux")("mast config theme", () => {
+  it("sets, gets, and resets theme without touching other keys, with dark as the default", () => {
+    const home = tempHome();
+    const path = fixture();
+    writeSettings(path, { future: "keep" });
+
+    expectSuccess(invoke(["set", "theme", "light"], path, { home }));
+    expect(readSettings(path)).toEqual({ future: "keep", theme: "light" });
+    const queried = invoke(["get", "theme"], path, { home });
+    expectSuccess(queried);
+    expect(queried.stdout).toContain('"saved": "light"');
+    expect(queried.stdout).toContain('"default": "dark"');
+
+    expectSuccess(invoke(["reset", "theme"], path, { home }));
+    expect(readSettings(path)).toEqual({ future: "keep" });
+  });
+
+  it("rejects values other than dark and light without replacing the file", () => {
+    const home = tempHome();
+    const path = fixture();
+    writeSettings(path, { theme: "dark", future: 1 });
+    const before = readFileSync(path, "utf8");
+    for (const value of ["Light", "auto", "", "null", "dark-daltonized"]) {
+      expectFailure(invoke(["set", "theme", value], path, { home }));
+    }
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
+
+  it("treats a null theme as unset in get and keeps it readable by the app", () => {
+    const home = tempHome();
+    const path = fixture();
+    writeSettings(path, { theme: null });
+    const queried = invoke(["get", "theme"], path, { home });
+    expectSuccess(queried);
+    expect(queried.stdout).toContain('"saved": null');
+    expect(queried.stdout).toContain('"default": "dark"');
+  });
+
+  it("does not ask or change agent files when the input is not a terminal", () => {
+    const home = tempHome();
+    seedAgents(home, { theme: "dark" }, { colorScheme: "terminal" });
+    const claudeBefore = readFileSync(claudeSettings(home), "utf8");
+    const antigravityBefore = readFileSync(antigravitySettings(home), "utf8");
+
+    const result = invoke(["set", "theme", "light"], fixture(), { home });
+    expectSuccess(result);
+    expect(result.stdout).toContain("Run this command in a terminal to be asked");
+    expect(result.stdout).not.toContain("[y/N]");
+    expect(readFileSync(claudeSettings(home), "utf8")).toBe(claudeBefore);
+    expect(readFileSync(antigravitySettings(home), "utf8")).toBe(antigravityBefore);
+  });
+
+  it("changes agent themes to match only after a yes, and keeps the saved theme on refusal", () => {
+    const home = tempHome();
+    seedAgents(home, { theme: "dark", model: "kept" }, { colorScheme: "solarized dark" });
+    const path = fixture();
+
+    const refused = invoke(["set", "theme", "light"], path, { home, answer: "" });
+    expectSuccess(refused);
+    expect(refused.stdout).toContain("Agent themes were not changed.");
+    expect(readSettings(claudeSettings(home))).toEqual({ theme: "dark", model: "kept" });
+    expect(readSettings(path)).toEqual({ theme: "light" });
+
+    const accepted = invoke(["set", "theme", "light"], path, { home, answer: "yes" });
+    expectSuccess(accepted);
+    expect(accepted.stdout).toContain('Claude Code: changed theme "dark" -> "light"');
+    expect(accepted.stdout).toContain('Antigravity CLI: changed colorScheme "solarized dark" -> "solarized light"');
+    expect(accepted.stdout).toContain("Codex: no light/dark theme setting");
+    expect(accepted.stdout).toContain("Restart mast fully");
+    expect(readSettings(claudeSettings(home))).toEqual({ theme: "light", model: "kept" });
+    expect(readSettings(antigravitySettings(home))).toEqual({ colorScheme: "solarized light" });
+  });
+
+  it("applies the same side to agents on reset, which means dark", () => {
+    const home = tempHome();
+    seedAgents(home, { theme: "light" }, { colorScheme: "light" });
+    expectSuccess(invoke(["reset", "theme"], fixture(), { home, answer: "y" }));
+    expect(readSettings(claudeSettings(home))).toEqual({ theme: "dark" });
+    expect(readSettings(antigravitySettings(home))).toEqual({ colorScheme: "dark" });
+  });
+
+  it("follows the value rules: only the opposite word changes, and anything else is left alone", () => {
+    const cases: Array<[unknown, string, unknown, string]> = [
+      // [현재 값, 목표 쪽, 기대 값, 설명]
+      ["dark-daltonized", "light", "light-daltonized", "a suffix keeps its shape"],
+      ["light-ansi", "dark", "dark-ansi", "the opposite word is swapped back"],
+      ["light", "light", "light", "already the same side"],
+      ["auto", "light", "auto", "auto is not a dark or light value"],
+      ["custom:dark-mine", "light", "custom:dark-mine", "custom slugs are never touched"],
+      ["terminal", "light", "terminal", "terminal is not a dark or light value"],
+      ["tokyo night", "light", "tokyo night", "a named theme without the words stays"],
+      [42, "light", 42, "a non-string value is left alone"],
+    ];
+    for (const [current, target, expected, why] of cases) {
+      const home = tempHome();
+      seedAgents(home, { theme: current, keep: true });
+      expectSuccess(invoke(["set", "theme", target], fixture(), { home, answer: "y" }));
+      expect(readSettings(claudeSettings(home)).theme, why).toEqual(expected);
+      expect(readSettings(claudeSettings(home)).keep, why).toBe(true);
+    }
+  });
+
+  it("writes the target as an explicit Claude Code key when it is missing, but leaves a missing Antigravity key alone", () => {
+    const home = tempHome();
+    // 옛 ~/.claude.json 은 Claude Code 가 키 없을 때 읽는 값이지만, mast 는 읽지도 고치지도 않는다.
+    writeFileSync(join(home, ".claude.json"), '{"theme": "light"}\n');
+    seedAgents(home, { model: "kept" });
+    const result = invoke(["set", "theme", "light"], fixture(), { home, answer: "y" });
+    expectSuccess(result);
+    expect(result.stdout).toContain('Claude Code: changed theme unset -> "light"');
+    expect(readSettings(claudeSettings(home))).toEqual({ model: "kept", theme: "light" });
+    expect(result.stdout).toContain("Antigravity CLI: settings file not found");
+    expect(existsSync(antigravitySettings(home))).toBe(false);
+    expect(readFileSync(join(home, ".claude.json"), "utf8")).toBe('{"theme": "light"}\n');
+
+    seedAgents(home, { model: "kept" });
+    const dark = invoke(["set", "theme", "dark"], fixture(), { home, answer: "y" });
+    expect(dark.stdout).toContain('Claude Code: changed theme unset -> "dark"');
+    expect(readSettings(claudeSettings(home))).toEqual({ model: "kept", theme: "dark" });
+
+    seedAgents(home, { theme: "dark" }, { other: true });
+    expectSuccess(invoke(["set", "theme", "light"], fixture(), { home, answer: "y" }));
+    expect(readSettings(antigravitySettings(home))).toEqual({ other: true });
+  });
+
+  it("does not overwrite an agent file that changed between mast's read and its replacement", () => {
+    const home = tempHome();
+    seedAgents(home, { theme: "dark", model: "kept" });
+    const path = fixture();
+    // 읽은 뒤 에이전트가 같은 파일을 저장한 상황: retheme 직전에 다른 크기의 내용으로 바꾼다.
+    const racing = HARNESS.replace(
+      "try:\n    result = module.execute",
+      "original = module.retheme\n" +
+        "def racing(current, target):\n" +
+        "    pathlib.Path(pathlib.Path.home(), '.claude', 'settings.json').write_text('{\"theme\": \"dark\", \"model\": \"agent saved this\"}\\n')\n" +
+        "    return original(current, target)\n" +
+        "module.retheme = racing\n" +
+        "try:\n    result = module.execute",
+    );
+    const result = spawnSync(PYTHON, ["-c", racing, HELPER, '["set","theme","light"]', path, "execute", "y"], {
+      encoding: "utf8", timeout: 5_000, env: { ...process.env, HOME: home },
+    });
+    if (result.error) throw result.error;
+    expectSuccess({ status: result.status, stdout: result.stdout, stderr: result.stderr });
+    expect(result.stdout).toContain("Claude Code: failed (settings changed while mast was updating them); nothing changed");
+    expect(readSettings(claudeSettings(home))).toEqual({ theme: "dark", model: "agent saved this" });
+    expect(readSettings(path)).toEqual({ theme: "light" });
+  });
+
+  it("keeps an agent save that lands while the temporary copy is being fsynced, and removes the copy", () => {
+    const home = tempHome();
+    seedAgents(home, { theme: "dark", model: "kept" });
+    const path = fixture();
+    // 임시 파일을 fsync 하는 순간에 에이전트가 같은 파일을 저장한 상황: 교체 직전 대조가 이 변경을 잡아야 한다.
+    const racing = HARNESS.replace(
+      "try:\n    result = module.execute",
+      "real_write = module.write_atomic\n" +
+        "real_fsync = module.os.fsync\n" +
+        "def racing_write(path, content, mode, read_as=None):\n" +
+        "    if read_as is None:\n" +
+        "        return real_write(path, content, mode)\n" +
+        "    def fsync_then_save(fd):\n" +
+        "        real_fsync(fd)\n" +
+        "        module.os.fsync = real_fsync\n" +
+        "        pathlib.Path(pathlib.Path.home(), '.claude', 'settings.json').write_text('{\"theme\": \"dark\", \"model\": \"agent saved this\"}\\n')\n" +
+        "    module.os.fsync = fsync_then_save\n" +
+        "    return real_write(path, content, mode, read_as)\n" +
+        "module.write_atomic = racing_write\n" +
+        "try:\n    result = module.execute",
+    );
+    const result = spawnSync(PYTHON, ["-c", racing, HELPER, '["set","theme","light"]', path, "execute", "y"], {
+      encoding: "utf8", timeout: 5_000, env: { ...process.env, HOME: home },
+    });
+    if (result.error) throw result.error;
+    expectSuccess({ status: result.status, stdout: result.stdout, stderr: result.stderr });
+    expect(result.stdout).toContain("Claude Code: failed (settings changed while mast was updating them); nothing changed");
+    expect(readSettings(claudeSettings(home))).toEqual({ theme: "dark", model: "agent saved this" });
+    expect(readdirSync(join(home, ".claude"))).toEqual(["settings.json"]);
+    expect(readSettings(path)).toEqual({ theme: "light" });
+  });
+
+  it("treats a null agent key as missing: Claude Code gets the target, Antigravity keeps its default", () => {
+    const home = tempHome();
+    seedAgents(home, { theme: null, model: "kept" }, { colorScheme: null });
+    const result = invoke(["set", "theme", "light"], fixture(), { home, answer: "y" });
+    expectSuccess(result);
+    expect(result.stdout).toContain('Claude Code: changed theme unset -> "light"');
+    expect(result.stdout).toContain('Antigravity CLI: left colorScheme "terminal" unchanged');
+    expect(readSettings(claudeSettings(home))).toEqual({ theme: "light", model: "kept" });
+    expect(readSettings(antigravitySettings(home))).toEqual({ colorScheme: null });
+  });
+
+  it("reports a deeply nested agent file as failed and still saves mast's theme", () => {
+    const home = tempHome();
+    const nested = "[".repeat(100_000) + "]".repeat(100_000);
+    seedAgents(home, nested);
+    const path = fixture();
+    const result = invoke(["set", "theme", "light"], path, { home, answer: "y" });
+    expectSuccess(result);
+    expect(result.stdout).toContain("Claude Code: failed");
+    expect(readFileSync(claudeSettings(home), "utf8")).toBe(nested);
+    expect(readSettings(path)).toEqual({ theme: "light" });
+  });
+
+  it("keeps key order and the file mode when it rewrites an agent file", () => {
+    const home = tempHome();
+    seedAgents(home, '{"b": 1, "theme": "dark", "a": 2}\n');
+    chmodSync(claudeSettings(home), 0o640);
+    expectSuccess(invoke(["set", "theme", "light"], fixture(), { home, answer: "y" }));
+    expect(readFileSync(claudeSettings(home), "utf8")).toBe('{\n  "b": 1,\n  "theme": "light",\n  "a": 2\n}\n');
+    expect(statSync(claudeSettings(home)).mode & 0o777).toBe(0o640);
+  });
+
+  it("writes through a symbolic link and keeps the link itself", () => {
+    const home = tempHome();
+    const real = join(ROOT, "real-claude-settings.json");
+    writeFileSync(real, '{"theme": "dark"}\n');
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    symlinkSync(real, claudeSettings(home));
+    expectSuccess(invoke(["set", "theme", "light"], fixture(), { home, answer: "y" }));
+    expect(lstatSync(claudeSettings(home)).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(claudeSettings(home))).toBe(real);
+    expect(JSON.parse(readFileSync(real, "utf8"))).toEqual({ theme: "light" });
+  });
+
+  it("leaves a missing, broken, or non-object agent file alone and still saves mast's theme", () => {
+    const home = tempHome();
+    seedAgents(home, "not json", "[1, 2]");
+    const path = fixture();
+    const result = invoke(["set", "theme", "light"], path, { home, answer: "y" });
+    expectSuccess(result);
+    expect(readFileSync(claudeSettings(home), "utf8")).toBe("not json");
+    expect(readFileSync(antigravitySettings(home), "utf8")).toBe("[1, 2]");
+    expect(result.stdout).toContain("Claude Code: failed");
+    expect(result.stdout).toContain("Antigravity CLI: failed");
+    expect(readSettings(path)).toEqual({ theme: "light" });
+    expect(existsSync(join(home, ".codex"))).toBe(false);
+  });
+
+  it("never creates a missing agent directory or file", () => {
+    const home = tempHome();
+    const result = invoke(["set", "theme", "light"], fixture(), { home, answer: "y" });
+    expectSuccess(result);
+    expect(result.stdout).toContain("Claude Code: settings file not found");
+    expect(readdirSync(home)).toEqual([]);
   });
 });

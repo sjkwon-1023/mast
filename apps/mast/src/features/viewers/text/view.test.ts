@@ -14,7 +14,7 @@
 
 import { highlightLanguages } from "./settings";
 
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_HIGHLIGHT_LANGUAGES, applyHighlightSettings } from "./settings";
 import {
@@ -100,6 +100,7 @@ vi.mock("../../../infrastructure/backend", () => ({
 
 vi.mock("highlight.js/lib/core", () => ({ default: fakeHljs }));
 vi.mock("highlight.js/styles/vs2015.css", () => ({ default: "" }));
+vi.mock("highlight.js/styles/github.css", () => ({ default: "" }));
 vi.mock("highlight.js/lib/languages/python", async () => {
   loads.python += 1;
   await gates.python.opened;
@@ -1199,5 +1200,39 @@ describe("TextView 행 번호", () => {
     await vi.waitFor(() => expect(numbered(view)).toBe(false));
     expect(numbers(view).every((line) => line === undefined)).toBe(true);
     view.dispose();
+  });
+});
+
+describe("구문 강조 스타일은 선택된 테마의 하나만 읽는다", () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.theme;
+  });
+
+  // 스타일 mock 팩토리는 한 파일에서 한 번만 도는 것이 아니라, 이 테스트가 새로 단 팩토리로 센다.
+  // 앞선 테스트(dark 로 하이라이터를 읽은 TextView 테스트 등)가 읽은 흔적이 이 테스트의 숫자에 섞이지 않는다.
+  // 하이라이터 캐시도 모듈 레지스트리를 비워 새로 import 하므로 이 테스트 안의 로드만 남는다.
+  async function stylesReadFor(theme: "dark" | "light"): Promise<{ dark: number; light: number }> {
+    const read = { dark: 0, light: 0 };
+    vi.doMock("highlight.js/styles/vs2015.css", () => {
+      read.dark += 1;
+      return { default: "" };
+    });
+    vi.doMock("highlight.js/styles/github.css", () => {
+      read.light += 1;
+      return { default: "" };
+    });
+    vi.resetModules();
+    if (theme === "light") document.documentElement.dataset.theme = "light";
+    const { loadHighlighter } = await import("./highlight");
+    await loadHighlighter("rust");
+    return read;
+  }
+
+  it("dark 테마는 vs2015 스타일을 읽고 github 스타일은 읽지 않는다", async () => {
+    expect(await stylesReadFor("dark")).toEqual({ dark: 1, light: 0 });
+  });
+
+  it("light 테마는 github 스타일을 읽고 vs2015 스타일은 읽지 않는다", async () => {
+    expect(await stylesReadFor("light")).toEqual({ dark: 0, light: 1 });
   });
 });

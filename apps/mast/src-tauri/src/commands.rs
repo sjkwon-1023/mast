@@ -706,12 +706,20 @@ pub struct UiSettings {
     /// payload 가 기존과 같다.
     #[serde(rename = "windowsShell", default, skip_serializing_if = "Option::is_none")]
     pub windows_shell: Option<serde_json::Value>,
+    /// 터미널·셸 시작 색의 테마 — `"dark"` 또는 `"light"`. 없음·`null` 은 dark 다. 부팅 때 한 번만
+    /// 읽어 셸 시작 색·OSC 색 질의 응답·프런트 팔레트가 모두 같은 값을 쓴다 ([`crate::host::light_theme`]).
+    pub theme: Option<String>,
 }
 
 impl UiSettings {
     /// Windows PowerShell 모드인가. 검증을 통과한 값만 보므로 WSL·macOS 에서는 항상 거짓이다.
     pub fn powershell_mode(&self) -> bool {
         self.windows_shell.as_ref().and_then(serde_json::Value::as_str) == Some("powershell")
+    }
+
+    /// 라이트 테마인가. [`parse_ui_settings`] 가 `"dark"`·`"light"`·없음만 통과시키므로 이 비교로 충분하다.
+    pub fn light_theme(&self) -> bool {
+        self.theme.as_deref() == Some("light")
     }
 }
 
@@ -777,6 +785,7 @@ pub fn get_ui_settings(app: AppHandle) -> Result<UiSettings, String> {
         agent_eval: crate::browser::agent_eval(&app),
     });
     apply_boot_windows_shell(&mut settings, crate::host::powershell_mode());
+    apply_boot_theme(&mut settings, crate::host::light_theme());
     Ok(settings)
 }
 
@@ -839,6 +848,15 @@ fn parse_ui_settings(text: &str, path: &Path) -> Result<UiSettings, String> {
             return Err(format!("fontFamily in {} must not be blank", path.display()));
         }
     }
+    // 다른 값은 조용히 dark 로 돌리지 않고 시작을 막는다 — `Light` 를 dark 로 쓰는 것은 사용자가 모르는 실패다.
+    if let Some(theme) = &settings.theme {
+        if theme != "dark" && theme != "light" {
+            return Err(format!(
+                "theme in {} must be \"dark\" or \"light\", got {theme:?}",
+                path.display()
+            ));
+        }
+    }
     // 같은 loud-fail 규율: 오타 난 언어 이름("pyton")을 조용히 무시하면 사용자는
     // 그 파일만 색이 안 붙는 이유를 영영 알 수 없다. 지원 목록을 같이 알려 준다.
     if let Some(languages) = &settings.highlight_languages {
@@ -889,6 +907,12 @@ fn windows_shell_setting(
 /// 보내면 탭은 옛 모드로 떠 있는데 화면만 새 모드로 그려져 어긋난다 (`browser` 가 부팅 때 만든 상태를 보내는 규율과 같다).
 fn apply_boot_windows_shell(settings: &mut UiSettings, boot_powershell: bool) {
     settings.windows_shell = boot_powershell.then(|| serde_json::Value::from("powershell"));
+}
+
+/// 프론트로 보내는 `theme` 도 부팅 때 정한 값을 따른다 — 화면을 리로드해도 탭의 셸 색과 프론트 팔레트가 어긋나지 않게
+/// 한다. 프런트는 `"light"` 일 때만 라이트 팔레트를 고르므로 dark 는 키를 비운다 (`null`).
+fn apply_boot_theme(settings: &mut UiSettings, boot_light: bool) {
+    settings.theme = boot_light.then(|| "light".to_owned());
 }
 
 /// 프론트엔드가 런타임 로그 파일에 한 줄 남긴다 — 로그가 켜져 있을 때만이고,
@@ -1772,6 +1796,57 @@ mod tests {
         apply_boot_windows_shell(&mut file_without_key, true);
         let serialized = serde_json::to_value(file_without_key).unwrap();
         assert_eq!(serialized["windowsShell"], "powershell");
+    }
+
+    #[test]
+    fn theme_absent_null_or_dark_is_dark() {
+        for text in ["{}", r#"{"theme": null}"#, r#"{"theme": "dark"}"#] {
+            let settings = parse_ui_settings(text, path()).unwrap();
+            assert!(!settings.light_theme(), "{text}");
+        }
+    }
+
+    #[test]
+    fn theme_light_is_read() {
+        let settings = parse_ui_settings(r#"{"theme": "light"}"#, path()).unwrap();
+        assert!(settings.light_theme());
+    }
+
+    #[test]
+    fn theme_rejects_other_strings_and_types_instead_of_falling_back() {
+        for text in [r#"{"theme": "Light"}"#, r#"{"theme": "auto"}"#, r#"{"theme": ""}"#] {
+            let err = parse_ui_settings(text, path()).unwrap_err();
+            assert!(err.contains("theme"), "{text} → {err}");
+        }
+        for text in [r#"{"theme": 1}"#, r#"{"theme": true}"#, r#"{"theme": ["light"]}"#] {
+            assert!(parse_ui_settings(text, path()).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn theme_does_not_block_or_change_other_keys() {
+        let settings = parse_ui_settings(
+            r#"{"theme": "light", "fontSize": 14, "futureKey": {"x": 1}}"#,
+            path(),
+        )
+        .unwrap();
+        assert!(settings.light_theme());
+        assert_eq!(settings.font_size, Some(14));
+    }
+
+    /// 화면 리로드가 다시 읽은 파일 값으로 테마를 바꾸지 않는다: 부팅이 dark 면 파일이 light 여도 키가 비고,
+    /// 부팅이 light 면 파일에 키가 없어도 `"light"` 가 간다.
+    #[test]
+    fn frontend_theme_follows_the_boot_value_not_the_reloaded_file() {
+        let mut file_edited_to_light = parse_ui_settings(r#"{"theme": "light"}"#, path()).unwrap();
+        apply_boot_theme(&mut file_edited_to_light, false);
+        let serialized = serde_json::to_value(file_edited_to_light).unwrap();
+        assert!(serialized["theme"].is_null());
+
+        let mut file_without_key = UiSettings::default();
+        apply_boot_theme(&mut file_without_key, true);
+        let serialized = serde_json::to_value(file_without_key).unwrap();
+        assert_eq!(serialized["theme"], "light");
     }
 
     #[test]

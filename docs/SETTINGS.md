@@ -25,6 +25,8 @@ mast config get fontSize                 # inspect a saved override or its defau
 mast config set fontFamily "Cascadia Code, monospace"
 mast config set fontSize 15
 mast config set highlightLanguages '["python","rust"]'
+mast config set theme light              # light colors after a full restart (asks about agent themes)
+mast config reset theme                  # back to dark (asks about agent themes)
 mast config set log true
 mast config set showTabIds false         # hide the #id badges on tab titles
 mast config set autoResume true          # run restored agents' resume commands on their own
@@ -110,6 +112,58 @@ is an error, not an ignored entry. `[]` turns highlighting off.
 
 The highlighter loads on demand, one module per language, so a session that never opens a
 matching file never pays for it.
+
+## `theme`
+
+`"dark"` (the default) or `"light"`. An absent key or `null` means dark. Any other value stops
+startup like the other invalid settings.
+
+The theme is read once at boot and applies after you **quit mast completely and open it again**;
+`Ctrl+Shift+R` does not change it. It sets:
+
+- the app surface: sidebar, tabs, status line, viewers, and the dialogs;
+- the terminal colors, and the default foreground and background a new shell starts with;
+- the answers mast gives to a terminal color query (OSC 10/11), so a TUI chooses colors that match
+  the screen;
+- the syntax-highlighting style of the text viewer.
+
+Font settings and the rest of the file are not affected by this key.
+
+`mast config set theme` and `mast config reset theme` also ask whether to switch the Claude Code and
+Antigravity CLI themes to the same side. The question appears only when standard input is a terminal.
+A command an agent runs through a pseudo-terminal can see one and get the question; the answer it
+gives decides:
+
+- A yes (`y` or `yes`) changes the agent's own settings file. Claude Code's `theme` in
+  `~/.claude/settings.json` and Antigravity CLI's `colorScheme` in
+  `~/.gemini/antigravity-cli/settings.json` are the keys. Only the `dark`/`light` word is replaced, so
+  `dark-daltonized` becomes `light-daltonized` and `solarized dark` becomes `solarized light`.
+  A value that names neither side (`auto`, `custom:…`, `terminal`, `tokyo night`) is kept.
+- A Claude Code file without a `theme` key, or with `"theme": null`, gets the new value written
+  explicitly, and the result line reads `unset -> …`. Claude Code uses the value in an older
+  `~/.claude.json` when no settings file names a theme, so an absent key is not read as `dark`. mast
+  neither reads nor changes `~/.claude.json`. A missing or `null` Antigravity CLI key counts as its
+  default `terminal` and is left alone.
+- A file that changed after mast read it, for example because the agent saved it meanwhile, is not
+  overwritten. mast checks the file again just before it replaces it, and that agent reports `failed`
+  with its file left as it is. This is the best protection available, not a guarantee: a save that
+  lands between that check and the replacement is still lost, because agents take no lock that mast
+  can share.
+- A missing file is not created, a symbolic link stays a link, and the other keys keep their order.
+  Agent files are rewritten as 2-space indented JSON, so keys, values and order are kept but
+  hand-made formatting is not.
+- mast edits only the default user file under each agent's home. A `theme` in project, local or
+  managed settings, or a config directory moved with `CLAUDE_CONFIG_DIR`, is not followed.
+- Codex has no light/dark setting and is reported as not supported. Its `[tui] theme` only picks the
+  syntax-highlighting theme, and mast leaves it alone.
+- When standard input is not a terminal, for example a pipe, mast neither asks nor changes an agent
+  file, and it prints that it did not change them.
+
+Claude Code reads its file again at once, but mast's colors change only after the full restart. The
+two can differ until then.
+
+PowerShell mode (`windowsShell: "powershell"`) has no `mast config` command. Edit `settings.json` by
+hand there; the agent-theme question does not apply.
 
 ## `log`
 

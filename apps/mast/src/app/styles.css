@@ -8,9 +8,50 @@
   --fg: #d4d4d4;
   --fg-muted: #8a8a8a;
   --border: #3c3c3c;
+  --hover: #3c3c3c;
   --accent: #007acc;
   --error: #f48771;
   --warn: #d7a55b;
+  --warn-bg: #332b16;
+  --tint: rgb(255 255 255 / 6%);
+  --accent-soft: rgb(0 122 204 / 18%);
+  --diff-add-fg: #a8ddb5;
+  --diff-add-bg: #244032;
+  --diff-del-fg: #f2b0ad;
+  --diff-del-bg: #482b2d;
+  --diff-meta: #9cbdda;
+}
+
+/* light 표면 — 부팅 때 설정이 `theme: "light"` 이면 루트에 `data-theme="light"` 표식이 서고
+   (shared/theme.ts), 이 블록이 위 값을 덮는다. 글자·배경 쌍의 대비는 settings.test.ts 가
+   계산해 본문 4.5:1 이상으로 고정한다. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-panel: #f3f3f3;
+  --fg: #24292f;
+  --fg-muted: #57606a;
+  --border: #8c959f;
+  --hover: #d8dee4;
+  --accent: #005fb8;
+  --error: #a1260d;
+  --warn: #7a4b00;
+  --warn-bg: #fff4d1;
+  --tint: rgb(0 0 0 / 4%);
+  --accent-soft: rgb(0 95 184 / 14%);
+  --diff-add-fg: #116329;
+  --diff-add-bg: #dafbe1;
+  --diff-del-fg: #82071e;
+  --diff-del-bg: #ffebe9;
+  --diff-meta: #0550ae;
+}
+
+/* 구문 강조 토큰 중 github.css 가 흰 배경에서 4.5:1 에 못 미치는 것만 덮는다 (#e36209 는 3.49:1).
+   지연 로드되는 스타일보다 특이도가 높아야 이긴다. 나머지 토큰은 github.css 색을 그대로 쓰며, 대비는
+   settings.test.ts 가 설치된 스타일 파일을 읽어 고정한다. */
+:root[data-theme="light"] .hljs-built_in,
+:root[data-theme="light"] .hljs-symbol {
+  color: #b35900;
 }
 
 /* 뷰어 글꼴 — `--viewer-font-family` / `--viewer-font-size` 는 여기에 **선언하지
@@ -131,7 +172,7 @@ body {
   align-items: flex-start;
   gap: 12px;
   padding: 8px 12px;
-  background: #332b16; /* 어두운 테마에서 warn 계열로 읽히는 배경 */
+  background: var(--warn-bg);
   border-bottom: 1px solid var(--warn);
   font-size: 12px;
 }
@@ -347,7 +388,7 @@ body {
 
 .ws-card-close:hover {
   color: var(--fg);
-  background: var(--border);
+  background: var(--hover);
 }
 
 /* 카드 2줄 — 상태 텍스트 + 마지막 에이전트 메시지 첫 줄 (1줄 말줄임) */
@@ -642,7 +683,7 @@ body {
   margin: 0 0 12px;
   padding: 6px 8px;
   color: var(--fg);
-  background: rgb(255 255 255 / 6%);
+  background: var(--tint);
   border: 1px solid var(--border);
   border-radius: 4px;
   font-size: 12px;
@@ -752,7 +793,7 @@ body {
 }
 
 .pane-header button:hover {
-  background: var(--border);
+  background: var(--hover);
 }
 
 /* ── 탭바 (12단계) ─────────────────────────────────────────────────── */
@@ -784,7 +825,7 @@ body {
 }
 
 .tab:hover {
-  background: var(--border);
+  background: var(--hover);
 }
 
 .tab.active {
@@ -1016,8 +1057,8 @@ body {
 
 /* xterm 6 은 테마 배경을 행 높이만큼인 `.xterm-scrollable-element` 에만 칠하고, 호스트 전체를
    덮는 `.xterm-viewport` 는 xterm.css 의 `#000` 으로 남긴다. fit 이 버린 한 행 미만의 바닥
-   여백이 그 검정으로 보이므로 터미널 테마 배경(settings.ts `TERMINAL_THEME.background`)과 같은
-   색으로 맞춘다. */
+   여백이 그 검정으로 보이므로 선택된 테마의 터미널 배경(settings.ts 의 `DARK_THEME`·`LIGHT_THEME`
+   background, `--bg` 와 같은 값)과 같은 색으로 맞춘다. */
 .term-host .xterm .xterm-viewport {
   background-color: var(--bg);
 }
@@ -1076,7 +1117,7 @@ body {
 }
 
 .folder-row:hover {
-  background: var(--border);
+  background: var(--hover);
 }
 
 .folder-row:focus-visible {
@@ -1187,7 +1228,7 @@ body {
 
 .text-window-button:hover:not(:disabled) {
   color: var(--fg);
-  background: var(--border);
+  background: var(--hover);
 }
 
 /* 창을 실제로 옮기지 못하는 버튼(첫 창의 first/prev, 마지막 창의 next/last)은
@@ -1494,7 +1535,7 @@ body {
 }
 
 .markdown-open-text:hover {
-  background: var(--border);
+  background: var(--hover);
 }
 
 /* 창이 아니라 pane 폭으로 비교 방향을 정한다. 리사이즈 때 Git 재호출이나
@@ -1556,7 +1597,7 @@ body {
 .changes-filter:hover:not(:disabled),
 .changes-refresh:hover:not(:disabled) {
   color: var(--fg);
-  background: var(--border);
+  background: var(--hover);
 }
 
 .changes-filter.active {
@@ -1647,7 +1688,7 @@ body {
 }
 
 .changes-file:hover {
-  background: var(--border);
+  background: var(--hover);
 }
 
 .changes-file.selected {
@@ -1736,17 +1777,17 @@ body {
 }
 
 .diff-added {
-  color: #a8ddb5;
-  background: #244032;
+  color: var(--diff-add-fg);
+  background: var(--diff-add-bg);
 }
 
 .diff-removed {
-  color: #f2b0ad;
-  background: #482b2d;
+  color: var(--diff-del-fg);
+  background: var(--diff-del-bg);
 }
 
 .diff-meta {
-  color: #9cbdda;
+  color: var(--diff-meta);
 }
 
 .diff-gap {
@@ -1820,7 +1861,7 @@ body {
 .browser-off { padding: 12px; color: var(--fg-muted); }
 .browser-toolbar { display: flex; align-items: center; gap: 2px; padding: 4px 6px; flex-shrink: 0; background: var(--bg-panel); border-bottom: 1px solid var(--border); }
 .browser-toolbar button { flex: 0 0 auto; width: 26px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; background: transparent; color: var(--fg); border: none; border-radius: 4px; font-size: 14px; line-height: 1; cursor: pointer; }
-.browser-toolbar button:hover { background: var(--border); }
+.browser-toolbar button:hover { background: var(--hover); }
 .browser-toolbar input { flex: 1; min-width: 0; height: 24px; box-sizing: border-box; margin: 0 4px; padding: 0 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 12px; font: 12px system-ui, sans-serif; }
 .browser-toolbar input:focus { outline: none; border-color: var(--accent); }
 .browser-content { flex: 1; min-height: 0; }
@@ -1829,7 +1870,7 @@ body {
 .browser-status[hidden] { display: none; }
 .browser-disabled .new-browser-tab, .browser-disabled [title="New browser tab"] { display: none; }
 .new-browser-tab { align-self: flex-start; padding: 4px 10px; background: var(--bg-panel); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }
-.new-browser-tab:hover { background: var(--border); }
+.new-browser-tab:hover { background: var(--hover); }
 
 /* ── 메모장 서랍 ─────────────────────────────────────────────────────
    비모달 <dialog> 를 body 위에 띄운다. pane 레이아웃·컨테이너 크기·PTY 크기를
@@ -1921,7 +1962,7 @@ body {
 
 .notepad-scope[aria-pressed="true"] {
   border-color: var(--accent);
-  background: rgb(0 122 204 / 18%);
+  background: var(--accent-soft);
 }
 
 .notepad-note {

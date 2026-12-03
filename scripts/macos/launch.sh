@@ -16,7 +16,14 @@ cd -- "$HOME"
 if [[ -n $3 ]] && ! cd -- "$3" 2>/dev/null; then
   printf '\033[2m[mast] saved directory is unavailable; starting in $HOME\033[0m\n'
 fi
-printf '\033]777;mast-started\007\033]10;#cccccc\033\\\033]11;#1e1e1e\033\\'
+# $6 은 테마다. 정확한 light 만 라이트이고 그 밖의 값·빈 값은 dark 다 (WSL 래퍼의 $4 와 같은 규칙).
+# 두 테마의 색은 settings.ts 의 DARK_THEME·LIGHT_THEME 과 sink.rs 의 DARK_REPLY_*·LIGHT_REPLY_* 와 같아야 한다 (scripts/wsl/launch.sh 주석 참조).
+if [[ ${6-} == light ]]; then
+  colors='\033]10;#24292f\033\\\033]11;#ffffff\033\\'
+else
+  colors='\033]10;#cccccc\033\\\033]11;#1e1e1e\033\\'
+fi
+printf '\033]777;mast-started\007'"$colors"
 case ${shell##*/} in
   zsh)
     export MAST_USER_ZDOTDIR_SET="${ZDOTDIR+x}" MAST_USER_ZDOTDIR="${ZDOTDIR:-$HOME}"

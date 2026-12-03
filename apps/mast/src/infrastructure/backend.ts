@@ -208,6 +208,9 @@ export interface UiSettings {
   /** Windows 셸 모드. `"powershell"` 일 때만 백엔드가 보내고, 키가 없으면 WSL 모드다.
    *  부팅 때 한 번만 반영된다 (shared/windows-shell.ts). */
   windowsShell?: "powershell" | null;
+  /** 터미널·셸 시작 색의 테마. `"light"` 일 때만 백엔드가 보내고, null·없음은 dark 다.
+   *  부팅 때 한 번만 반영된다 (features/terminal/settings.ts 가 팔레트를 고른다). */
+  theme?: "light" | null;
 }
 
 export interface RemoteSettings {

@@ -404,21 +404,27 @@ pub(crate) fn spawn_spec(req: &ShellSpawnReq, auto_resume: bool) -> SpawnSpec {
     let config = CONFIG
         .get()
         .expect("native shell assets installed before spawning tabs");
+    let mut args = vec![
+        config
+            .home
+            .join(".mast/shell/launch.sh")
+            .to_string_lossy()
+            .into_owned(),
+        config.shell.clone(),
+        req.history_tab.map(|n| n.to_string()).unwrap_or_default(),
+        req.cwd.clone().unwrap_or_default(),
+        config.config_path.to_string_lossy().into_owned(),
+        // `$5` 은 자동 실행 opt-in 이다 — WSL 의 `$3` 과 같은 규칙(켜졌을 때만 `1`).
+        if auto_resume { "1" } else { "" }.to_string(),
+    ];
+    // `$6` 은 라이트 테마다 — dark 는 인자를 더하지 않는다 (WSL 의 `$4` 와 같은 규칙).
+    // `initialize` 가 ASSETS 를 탭 스폰 전에 매번 설치하므로 스폰되는 launch.sh 는 항상 이 인자를 안다.
+    if crate::host::light_theme() {
+        args.push("light".into());
+    }
     SpawnSpec {
         program: "/bin/bash".into(),
-        args: vec![
-            config
-                .home
-                .join(".mast/shell/launch.sh")
-                .to_string_lossy()
-                .into_owned(),
-            config.shell.clone(),
-            req.history_tab.map(|n| n.to_string()).unwrap_or_default(),
-            req.cwd.clone().unwrap_or_default(),
-            config.config_path.to_string_lossy().into_owned(),
-            // `$5` 은 자동 실행 opt-in 이다 — WSL 의 `$3` 과 같은 규칙(켜졌을 때만 `1`).
-            if auto_resume { "1" } else { "" }.to_string(),
-        ],
+        args,
         cwd: None,
         cols: req.cols,
         rows: req.rows,
