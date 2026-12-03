@@ -316,3 +316,57 @@ is and focus from outside going to the find box, focus moved or dispose during a
 second press during a module load ending closed, bar keys other than Enter not cancelling a pending
 scroll restore while Enter ends it and keeps the match in view, repeated toggles that dispose each
 addon). Windows WebView2 and macOS WKWebView key delivery are field checks in WINDOWS-BUILD §10.
+
+## 2026-12-03 amendment: `Alt+Shift+/` shows the shortcut and command list
+
+The interception list gains one key: Windows `Alt+Shift+/`, macOS `⌘/`. On Windows the key takes
+`Alt+Shift` only, so `Ctrl+Shift+/` and `Ctrl+Alt+Shift+/` go to the terminal. The Shift result `?`
+of the same key is accepted too. On macOS `⌘/` has no Shift form, so `⌘⇧/` and `⌃/` go to their
+owners. The key is matched by hand in `keyAction`, as `Alt+Shift+U` and `Alt+Shift+F` are.
+
+- **Window.** A non-modal `<dialog>` (the `open` attribute, not `showModal`) at the top centre of the
+  window. Its height is capped by the viewport and its content scrolls inside it. Panes behind it keep
+  taking input, so a terminal can be typed into while the window stays open.
+- **Toggle and close.** The same key toggles the window. Esc closes it only while the window itself
+  has focus; its listener sits on the window element, not on `window`. Closing leaves no element,
+  listener or timer behind.
+- **Focus.** Opening moves focus into the window. Closing returns focus to the element that had it
+  when the window opened, but only if focus was still inside the window. If that element is gone,
+  cannot take focus, or was never there, focus goes to the active pane, as the notepad drawer does.
+  The same rule applies when the window was opened from a built-in browser page, and focus never goes
+  into a built-in browser page. Which element the main UI focuses when a browser page forwards the key
+  is decided by the web view, so it is checked in the field (WINDOWS-BUILD §10 item 17). If the user
+  clicked elsewhere first, focus stays where the user put it.
+- **Coexistence.** The window and the notepad drawer can be open together, and neither closes the
+  other. Both use `z-index: 30`, so where they overlap the one opened later is on top. That layer is
+  above the find bar, the restart banner, the Alt badges and xterm's scrollbar, which use 11 or lower.
+  The `open` attribute is set after the window is attached and cleared before it is removed,
+  so the built-in browser, which hides itself while any `dialog[open]` exists, sees the change.
+- **Content.** The table in `features/shortcut-help/view.ts` is the only source of what the window
+  shows. Its test sends every displayed global combination through `keyAction` on both platforms and
+  checks the action type. The `mast` command names are checked against the usage text of
+  `provision.rs` and `scripts/macos/mast.py`. The window shows the current platform's notation only.
+  In PowerShell mode it hides the folder browser tab and every `mast` command except `mast update`
+  (ADR-0037).
+- **Guidance rows.** Terminal copy and paste, the find bar's Enter, Shift+Enter and Esc, and the window
+  reload (`Ctrl+Shift+R`) are listed with the surface that owns them. They have no action type, and
+  `keyAction` does not intercept them. `mast read` is not listed; it arrives with its feature.
+- **Not built.** No saved position, drag, resize, click-to-run, command input, search or filter.
+- **Repeat.** A repeated keydown is consumed without toggling the window, as the notepad toggle and
+  `Alt+Shift+U` are.
+- **Shell key.** On Windows `Alt+Shift+/` is the shell's `Alt+?` (readline `possible-completions`), so
+  a mast terminal no longer passes that key to the shell. It is the same kind of cost as the `F2`
+  rename in decision 5, accepted knowingly.
+- **Browser page.** While a built-in browser page has focus, the native key handlers forward the key
+  to the main UI (`browser/windows.rs`, `browser/macos.rs`), and they consume its repeats. On Windows the
+  alt-only keys (the arrows, `U` and `/`) now share one condition in `is_mast_shortcut`. macOS forwards
+  `⌘/` and not `⌘⇧/`.
+- **Module.** The module loads through `import()` on the first press. The app keeps no reference to
+  it, so a failed load is tried again on the next press.
+
+Verification: `keys.test.ts` and `macos-keys.test.ts` cover the mapping, with `Ctrl+Shift+/`,
+`Ctrl+Alt+Shift+/`, `Alt+/` and IME composition returning null. `view.test.ts` covers the table against
+`keyAction`, the CLI usage text, the open and close rules, the focus cases, the `open` ordering and the
+PowerShell content, all in happy-dom. `actions.test.ts` covers the wiring, the repeat rule and the
+unwired case. The browser key lists have Rust unit tests. Device checks are WINDOWS-BUILD §10 "shortcut
+help field verification".

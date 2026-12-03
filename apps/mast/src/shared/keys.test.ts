@@ -216,6 +216,15 @@ describe("keyAction", () => {
     expect(keyAction(spec({ key: "f", ctrl: true }))).toBeNull();
   });
 
+  it("안내 창은 Alt+Shift+/ 뿐이다 — ? 는 같은 키의 Shift 결과, Ctrl+Shift+/·Ctrl+Alt+Shift+/·Alt+/·조합 중은 통과한다", () => {
+    expect(keyAction(spec({ key: "/", alt: true, shift: true }))).toEqual({ type: "toggleShortcutHelp" });
+    expect(keyAction(spec({ key: "?", alt: true, shift: true }))).toEqual({ type: "toggleShortcutHelp" });
+    expect(keyAction(spec({ key: "/", ctrl: true, shift: true }))).toBeNull();
+    expect(keyAction(spec({ key: "/", ctrl: true, alt: true, shift: true }))).toBeNull();
+    expect(keyAction(spec({ key: "/", alt: true }))).toBeNull();
+    expect(keyAction(spec({ key: "/", alt: true, shift: true, isComposing: true }))).toBeNull();
+  });
+
   it("Ctrl+Shift+C / Ctrl+Shift+V 는 절대 매칭되지 않는다 — 복사·붙여넣기 관례", () => {
     expect(keyAction(spec({ key: "C", ctrl: true, shift: true }))).toBeNull();
     expect(keyAction(spec({ key: "c", ctrl: true, shift: true }))).toBeNull();

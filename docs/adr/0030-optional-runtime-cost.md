@@ -34,3 +34,16 @@ when the bar is used.
 - While the bar is open, the addon keeps its own listeners and a short-lived line cache; closing the
   bar disposes the addon and releases all of it.
 - A failed module load is not kept by the app. The next `Alt+Shift+F` reads the module again.
+
+## 2026-12-03 amendment: the shortcut list costs nothing until it is opened
+
+The shortcut and command list (ADR-0007 amendment 2026-12-03) adds one module. Its cost is paid only
+when the window is shown.
+
+- Before the first `Alt+Shift+/`, the window does not exist. `features/shortcut-help/view.ts` loads
+  through a dynamic import, and the entry chunk does not import it.
+- While the window is closed, there is no element, listener, timer or subscription. Closing removes the
+  element with its listeners. The module holds a reference only while the window is open.
+- While the window is open, it is one dialog whose two tables are built once when it opens. It does not
+  poll, subscribe to state or re-render.
+- A failed load is not kept. The next key press reads the module again.

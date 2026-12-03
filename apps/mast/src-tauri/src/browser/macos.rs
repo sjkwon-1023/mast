@@ -610,21 +610,24 @@ fn ansi_key(code: u16) -> Option<&'static str> {
         32 => "u",
         33 => "[",
         37 => "l",
+        44 => "/",
         45 => "n",
         46 => "m",
         _ => return None,
     })
 }
 
-/// 반복 keydown 을 페이지로 넘기지 않고 소비만 하는 단축키 — 메모장 토글(`⌘⇧M`)과 대기 탭 이동(`⌘⇧U`).
-/// `shared/keys.ts` 의 같은 조합과 맞춘다.
+/// 반복 keydown 을 페이지로 넘기지 않고 소비만 하는 단축키 — 메모장 토글(`⌘⇧M`), 대기 탭 이동(`⌘⇧U`),
+/// 안내 창(`⌘/`). `shared/keys.ts` 의 같은 조합과 맞춘다.
 fn is_repeat_consumed_key(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) -> bool {
-    cmd && !ctrl && !alt && shift && (key.eq_ignore_ascii_case("m") || key.eq_ignore_ascii_case("u"))
+    let toggle = shift && (key.eq_ignore_ascii_case("m") || key.eq_ignore_ascii_case("u"));
+    let help = !shift && key == "/";
+    cmd && !ctrl && !alt && (toggle || help)
 }
 
 /// `shared/keys.ts::macKeyAction` 이 가로채는 조합 중 페이지 밖을 다루는 것 — pane 안 탭
-/// 순환, pane 이동, 워크스페이스 전환, 분할, 대기 탭 이동(`⌘⇧U`)과 `MAC_KEYS` 표. 확대(Cmd+=/-/0)는
-/// 페이지에 남긴다. 표를 바꾸면 여기도 함께 바꾼다.
+/// 순환, pane 이동, 워크스페이스 전환, 분할, 대기 탭 이동(`⌘⇧U`), 안내 창(`⌘/`)과 `MAC_KEYS` 표.
+/// 확대(Cmd+=/-/0)와 찾기(`⌘F`, 활성 터미널 대상)는 페이지에 남긴다. 표를 바꾸면 여기도 함께 바꾼다.
 fn is_mast_shortcut(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) -> bool {
     if ctrl && !cmd && !alt {
         return key == "Tab";
@@ -639,7 +642,7 @@ fn is_mast_shortcut(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) ->
     if shift {
         matches!(key.as_str(), "b" | "[" | "{" | "]" | "}" | "w" | "d" | "m" | "u")
     } else {
-        matches!(key.as_str(), "w" | "t" | "n" | "d") || matches!(key.as_bytes(), [b'1'..=b'9'])
+        matches!(key.as_str(), "w" | "t" | "n" | "d" | "/") || matches!(key.as_bytes(), [b'1'..=b'9'])
     }
 }
 
@@ -660,6 +663,7 @@ mod tests {
         assert_eq!(ansi_key(18), Some("1"));
         assert_eq!(ansi_key(33), Some("["));
         assert_eq!(ansi_key(37), Some("l"));
+        assert_eq!(ansi_key(44), Some("/"));
         assert_eq!(ansi_key(46), Some("m"));
         assert_eq!(ansi_key(32), Some("u"));
         assert_eq!(ansi_key(12), None);
@@ -667,11 +671,15 @@ mod tests {
     }
 
     #[test]
-    fn only_notepad_toggle_and_waiting_tab_block_key_repeat() {
+    fn only_toggles_and_waiting_tab_block_key_repeat() {
         assert!(is_repeat_consumed_key("m", true, false, false, true));
         assert!(is_repeat_consumed_key("M", true, false, false, true));
         assert!(is_repeat_consumed_key("u", true, false, false, true));
         assert!(is_repeat_consumed_key("U", true, false, false, true));
+        assert!(is_repeat_consumed_key("/", true, false, false, false));
+        assert!(!is_repeat_consumed_key("?", true, false, false, true));
+        assert!(!is_repeat_consumed_key("/", true, true, false, false));
+        assert!(!is_repeat_consumed_key("/", false, false, false, false));
         assert!(!is_repeat_consumed_key("m", true, false, false, false));
         assert!(!is_repeat_consumed_key("m", false, true, false, true));
         assert!(!is_repeat_consumed_key("m", true, false, true, true));
@@ -691,7 +699,11 @@ mod tests {
         assert!(is_mast_shortcut("ArrowLeft", true, false, true, false));
         assert!(is_mast_shortcut("M", true, false, false, true));
         assert!(is_mast_shortcut("U", true, false, false, true));
+        assert!(is_mast_shortcut("/", true, false, false, false));
 
+        assert!(!is_mast_shortcut("?", true, false, false, true));
+        assert!(!is_mast_shortcut("/", false, true, false, false));
+        assert!(!is_mast_shortcut("/", true, false, true, false));
         assert!(!is_mast_shortcut("u", true, false, false, false));
         assert!(!is_mast_shortcut("U", false, true, false, true));
         assert!(!is_mast_shortcut("c", true, false, false, false));

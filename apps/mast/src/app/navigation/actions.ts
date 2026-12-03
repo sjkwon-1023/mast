@@ -33,7 +33,18 @@ export interface NavigationContext {
   /** 활성 pane 에 보이는 살아 있는 터미널의 찾기 줄을 연다·닫는다. 대상이 터미널이 아니면 false
    *  (안내 문구는 여기서 상태 줄로 보낸다). 생략하면 터미널이 없는 것으로 본다. */
   toggleTerminalSearch?(): boolean;
+  /** 단축키 안내 창 토글 — 스냅샷이 없어도 키를 소비하고 호출된다. 생략하면 키만 소비한다. */
+  toggleShortcutHelp?(): void;
 }
+
+/** 반복 keydown 은 실행하지 않고 소비만 하는 동작 — 토글 키와 대기 탭 이동이다.
+ *  누른 채 있을 때 서랍·창이 흔들리거나 탭이 여러 개 넘어가는 것을 막는다. */
+const REPEAT_CONSUMED: ReadonlySet<KeyAction["type"]> = new Set([
+  "toggleNotepad",
+  "toggleShortcutHelp",
+  "toggleTerminalSearch",
+  "nextNeedsInputTab",
+]);
 
 // 가로채기 목록의 키는 대상이 없어도 소비한다. capture로 xterm보다 먼저 처리한다.
 export function installNavKeys(context: NavigationContext, mac = IS_MAC): void {
@@ -56,9 +67,7 @@ export function installNavKeys(context: NavigationContext, mac = IS_MAC): void {
       if (action.type === "newTab" && action.kind === "folderBrowser" && isPowerShellMode()) return;
       ev.preventDefault();
       ev.stopPropagation();
-      // 반복 keydown 은 토글 키·대기 탭 이동에서 소비만 한다.
-      // 서랍의 열림·닫힘 흔들림과 탭 건너뛰기를 막기 위해서다.
-      if ((action.type === "toggleNotepad" || action.type === "nextNeedsInputTab" || action.type === "toggleTerminalSearch") && ev.repeat) return;
+      if (ev.repeat && REPEAT_CONSUMED.has(action.type)) return;
       runNavAction(context, action);
     },
     { capture: true },
@@ -70,6 +79,10 @@ export function runNavAction(context: NavigationContext, action: KeyAction): voi
   // 메모장 토글은 snapshot 유무와 무관하게 키를 소비한다 — 범위 확정은 뷰가 한다.
   if (action.type === "toggleNotepad") {
     context.toggleNotepad?.();
+    return;
+  }
+  if (action.type === "toggleShortcutHelp") {
+    context.toggleShortcutHelp?.();
     return;
   }
   // 생성·사이드바 동작·전체 줌은 스냅샷이 없어도 처리한다.

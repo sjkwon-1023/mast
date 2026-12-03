@@ -2,7 +2,7 @@ import { IS_MAC } from "./platform";
 // macOS 가로채기: ⌘1–9 workspace, ⌘⌥방향키 pane, Ctrl(+Shift)+Tab 탭,
 // ⌘T 터미널, ⌘⇧B 폴더, ⌘D 자동 분할 / ⌘⇧D 세로 분할, ⌘N workspace,
 // ⌘⇧[ / ] 이전/다음 workspace, ⌘W 탭 닫기 / ⌘⇧W workspace 닫기,
-// ⌘⇧M 메모장 토글, ⌘⇧U 다음 대기 탭, ⌘F 터미널 찾기, ⌘+ / - / 0 확대·축소, F2(Fn+F2) 이름 바꾸기. ⌘C/V 편집, ⌘⇧R 새로고침, ⌘Q 종료는
+// ⌘⇧M 메모장 토글, ⌘⇧U 다음 대기 탭, ⌘F 터미널 찾기, ⌘/ 단축키 안내 창, ⌘+ / - / 0 확대·축소, F2(Fn+F2) 이름 바꾸기. ⌘C/V 편집, ⌘⇧R 새로고침, ⌘Q 종료는
 // 담당이 따로 있다. 터미널 안의 ⌘←/→/⌫ 줄 편집, ⌘K 지우기, Fn+↑/↓/←/→ 스크롤,
 // ⇧Fn+↑/↓ 는 아래 표의 macOS 행(features/terminal/view.ts 소유)이다. 목록에 없는
 // Ctrl/Option 조합은 계속 PTY 몫이다 (Option+←/→ 의 `ESC b`/`ESC f` 는
@@ -37,6 +37,7 @@ import { IS_MAC } from "./platform";
 // | `Ctrl+Shift+[` / `]`, `Alt+Shift+[` / `]` | 이전/다음 워크스페이스 (사이드바 순서, 끝에서 순환) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+Q` / `Alt+Shift+Q` | 활성 워크스페이스 닫기 (실행 중인 터미널 세션이 있으면 confirm) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+M` / `Alt+Shift+M` | 메모장 서랍 토글 (macOS 는 `⌘⇧M`) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
+// | `Alt+Shift+/` (macOS `⌘/`; `Ctrl+Shift+/` 는 터미널 몫) | 단축키·`mast` 명령 안내 창 토글 (비모달 — 같은 키나 창 안의 Esc 로 닫는다) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+=` / `Ctrl++` | 터미널 **+ 뷰어** 글꼴 확대 (세션 한정 — settings.json 은 그대로) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+-` | 터미널 **+ 뷰어** 글꼴 축소 (세션 한정) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+0` | 터미널·뷰어 글꼴 크기를 각자의 settings.json 기준값으로 리셋 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
@@ -141,7 +142,9 @@ export type KeyAction =
   /** 다음 대기 탭으로 이동 (`Alt+Shift+U` · `⌘⇧U`) — 후보 선택과 탭 열기는 글루(actions.ts) 몫이다. */
   | { type: "nextNeedsInputTab" }
   /** 활성 pane 의 터미널 찾기 줄 토글 (`Alt+Shift+F` · `⌘F`) — 대상 해석과 상태 줄 안내는 글루(actions.ts) 몫이다. */
-  | { type: "toggleTerminalSearch" };
+  | { type: "toggleTerminalSearch" }
+  /** 단축키·`mast` 명령 안내 창 토글 (`Alt+Shift+/` · `⌘/`) — 창의 열림·닫힘과 포커스는 features/shortcut-help 가 맡는다. */
+  | { type: "toggleShortcutHelp" };
 
 const ARROW_DIRS: Record<string, PaneDirection | undefined> = {
   ArrowUp: "up",
@@ -228,6 +231,7 @@ function macKeyAction(spec: KeySpec): KeyAction | null {
   const letter = spec.key.toLowerCase();
   if (spec.shift && letter === "u") return { type: "nextNeedsInputTab" };
   if (!spec.shift && letter === "f") return { type: "toggleTerminalSearch" };
+  if (!spec.shift && letter === "/") return { type: "toggleShortcutHelp" };
   for (const def of Object.values(MAC_KEYS)) {
     if (spec.shift === def.shift && (letter === def.letter || letter === def.shifted)) return def.action();
   }
@@ -359,6 +363,8 @@ function windowsKeyAction(spec: KeySpec): KeyAction | null {
     if (spec.alt && letter === "u") return { type: "nextNeedsInputTab" };
     // 찾기도 같은 이유로 Alt+Shift 만 받는다. Ctrl+Shift+F 는 터미널(PTY) 몫이다.
     if (spec.alt && letter === "f") return { type: "toggleTerminalSearch" };
+    // 안내 창도 Alt+Shift 만 받는다. `?` 는 같은 `/` 키를 Shift 로 누른 결과다.
+    if (spec.alt && (letter === "/" || letter === "?")) return { type: "toggleShortcutHelp" };
     if (spec.ctrl && letter === "d") return { type: "splitPane", direction: "vertical" };
     for (const def of Object.values(CTRL_SHIFT_KEYS)) {
       if (def.letter === letter || def.shifted === letter) return def.action();

@@ -1973,3 +1973,65 @@ body {
 .notepad-error[hidden] {
   display: none;
 }
+
+/* 단축키·명령 안내 창 — 비모달 dialog 라 화면 위쪽 가운데에 고정한다. 크기 상한은 뷰포트이고,
+   넘치는 내용은 창 안에서 스크롤한다. */
+.shortcut-help {
+  position: fixed;
+  top: 48px;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 64px);
+  padding: 12px 16px;
+  overflow: auto;
+  color: var(--fg);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  font-size: 13px;
+  /* 메모장 서랍과 같은 층이다 — 겹치면 나중에 연 쪽이 위다. */
+  z-index: 30;
+  outline: none; /* 프로그램적 focus(tabindex -1) 표시는 하지 않는다 */
+}
+
+.shortcut-help h2 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.shortcut-help h3 {
+  margin: 12px 0 4px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.shortcut-help-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.shortcut-help-table th,
+.shortcut-help-table td {
+  padding: 3px 8px 3px 0;
+  text-align: left;
+  vertical-align: top;
+  font-weight: normal;
+}
+
+.shortcut-help-table th {
+  width: 46%;
+}
+
+.shortcut-help-table td {
+  color: var(--fg-muted);
+}
+
+.shortcut-help kbd,
+.shortcut-help code {
+  font-family: monospace;
+  color: var(--fg);
+}

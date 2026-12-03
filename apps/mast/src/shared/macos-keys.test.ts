@@ -53,6 +53,15 @@ describe("native Mac shortcuts", () => {
     expect(keyAction(key("f", { meta: true, alt: true }), true)).toBeNull();
     expect(keyAction(key("f", { meta: true, isComposing: true }), true)).toBeNull();
   });
+  it("opens the shortcut help on Cmd+/ and leaves Cmd+Shift+/, Ctrl+/ and Option combinations to their owners", () => {
+    expect(keyAction(key("/", { meta: true }), true)).toEqual({ type: "toggleShortcutHelp" });
+    expect(keyAction(key("?", { meta: true, shift: true }), true)).toBeNull();
+    // 레이아웃에 따라 Shift 와 함께 `/` 키 값으로 오는 경우도 같다.
+    expect(keyAction(key("/", { meta: true, shift: true }), true)).toBeNull();
+    expect(keyAction(key("/", { ctrl: true }), true)).toBeNull();
+    expect(keyAction(key("/", { meta: true, alt: true }), true)).toBeNull();
+    expect(keyAction(key("/", { meta: true, isComposing: true }), true)).toBeNull();
+  });
   it("maps the complete terminal/workspace/pane creation path", () => {
     for (const [value, extra, result] of [
       ["t", {}, { type: "newTab", kind: "terminal" }],

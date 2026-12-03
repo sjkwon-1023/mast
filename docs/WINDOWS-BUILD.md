@@ -3525,6 +3525,47 @@ shell of the tab with each result. Run items 1–5 again in PowerShell mode (ADR
 10. **Narrow pane.** Make a pane about 200 px wide and open the bar. The bar stays inside the pane, the
     input shrinks, and with `No matches` shown nothing is cut off on the left.
 
+### Unreleased — shortcut help field verification (ADR-0007 amendment 2026-12-03 `Alt+Shift+/`, ADR-0030 amendment 2026-12-03 shortcut list)
+
+Pending. Nothing below has been run on a device. Record the app build, the Windows version, the
+keyboard layout and the shell of the tab with each result.
+
+1. **Open and close.** `Alt+Shift+/` opens the window and the same key closes it. Repeat on a Korean
+   keyboard layout, where the key may give `/` or `?`; both must work.
+2. **Other keys.** `Ctrl+Shift+/` and `Ctrl+Alt+Shift+/` reach the terminal and do not open the window.
+   A TUI that uses `Ctrl+Shift+/` receives the key.
+3. **Esc returns focus.** Open the window from a terminal and press Esc. The window closes, and typing
+   a character goes to that terminal's shell.
+4. **Focus moved outside the window.** Open the window, click a terminal and type, then close with the
+   key. Focus stays in that terminal, and the typed text stays in its shell.
+5. **With the notepad.** Open the notepad (`Alt+Shift+M`), then the shortcut window. Both stay open.
+   Esc in the shortcut window closes only that window; the notepad stays open.
+6. **Built-in browser tab.** Open a browser tab and then the shortcut window. The page hides while the
+   window is open and shows again after it closes.
+7. **Browser page focus.** Click into the browser page so the page has focus, then press `Alt+Shift+/`.
+   The window opens, and the same key closes it.
+8. **PowerShell mode.** The window does not list the folder browser tab (`Alt+Shift+B`), and under
+   `mast commands` it lists only `mast update`.
+9. **Alt badges.** Hold Alt for about a second. The Alt shortcut badges appear on the buttons as before.
+10. **Command list against the CLI.** Compare the command rows with `mast --help` in a WSL tab. Each
+    usage line in the window appears in the help text.
+11. **Notation.** On Windows the window shows `Alt+Shift` and `Ctrl+Shift` forms only, with no `⌘`.
+12. **Find bar open.** Open the find bar in a terminal (`Alt+Shift+F`), then open the window. The window
+    is drawn above the find bar, and the find bar's controls are not drawn over the window's text.
+13. **Restart banner.** Open a tab whose shell has exited so the restart banner shows, then open the
+    window. The window is drawn above the banner.
+14. **Streaming output.** In a terminal that keeps printing (for example `timeout 30 yes`) with its scroll
+    bar visible, open the window. The scroll bar does not cover the window.
+15. **Notepad overlap.** Open the notepad drawer and the window so they overlap. The one opened later is on
+    top. Reopen them in the other order and check again.
+16. **Small window.** Shrink the app window to about 480 × 360 px and open the window. It stays inside the
+    viewport, and its content scrolls inside it.
+17. **Built-in browser page.** Use two panes. Click into the terminal in the left pane and type a character.
+    Click the built-in browser page in the right pane, press `Alt+Shift+/` to open the window, and close it
+    with Esc. Type a character and record where it goes: the left terminal, the browser address bar, or
+    nowhere. The only expected result is that the character does not go into the browser page. Where focus
+    lands is decided by the web view, so record it instead of assuming the active pane.
+
 ## 11. ARM64 cross-build notes
 
 The dev machine that produced this repo's crates is x86_64; the eventual target device policy

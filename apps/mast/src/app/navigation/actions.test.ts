@@ -22,6 +22,7 @@ function context(snapshot: StateSnapshot | null = null): NavigationContext {
     renameWorkspace: vi.fn(),
     closeWorkspace: vi.fn(),
     toggleNotepad: vi.fn(),
+    toggleShortcutHelp: vi.fn(),
     showNotice: vi.fn(),
   };
 }
@@ -229,6 +230,47 @@ describe("navigation wiring", () => {
       } finally {
         window.removeEventListener("keydown", listener, { capture: true });
         terminal.remove();
+      }
+    }
+  });
+
+  it("turns Alt+Shift+/ and Cmd+/ into a shortcut help toggle and consumes repeats and unwired presses", () => {
+    const platforms = [
+      { mac: false, key: "/", modifier: { altKey: true, shiftKey: true } },
+      { mac: true, key: "/", modifier: { metaKey: true } },
+    ];
+    for (const { mac, key, modifier } of platforms) {
+      const add = vi.spyOn(window, "addEventListener");
+      const host = context();
+      installNavKeys(host, mac);
+      const call = add.mock.calls.find(([type]) => type === "keydown")!;
+      add.mockRestore();
+      const listener = call[1] as EventListener;
+      const element = document.createElement("div");
+      const received = vi.fn();
+      element.addEventListener("keydown", received);
+      document.body.append(element);
+      try {
+        const repeat = new KeyboardEvent("keydown", { key, repeat: true, bubbles: true, cancelable: true, ...modifier });
+        element.dispatchEvent(repeat);
+        expect(repeat.defaultPrevented).toBe(true);
+        expect(host.toggleShortcutHelp).not.toHaveBeenCalled();
+
+        const press = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifier });
+        element.dispatchEvent(press);
+        expect(press.defaultPrevented).toBe(true);
+        expect(host.toggleShortcutHelp).toHaveBeenCalledOnce();
+        expect(received).not.toHaveBeenCalled();
+
+        // 토글이 연결되지 않아도 키는 소비한다.
+        delete host.toggleShortcutHelp;
+        const unwired = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifier });
+        element.dispatchEvent(unwired);
+        expect(unwired.defaultPrevented).toBe(true);
+        expect(received).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener("keydown", listener, { capture: true });
+        element.remove();
       }
     }
   });
