@@ -384,23 +384,25 @@ fn key_name(key: u32) -> Option<String> {
         0x28 => "ArrowDown".to_owned(),
         0xDB => "[".to_owned(),
         0xDD => "]".to_owned(),
+        0xBF => "/".to_owned(),
         0x31..=0x39 | 0x41..=0x5A => char::from_u32(key)?.to_ascii_lowercase().to_string(),
         _ => return None,
     })
 }
 
-/// 반복 keydown 을 페이지로 넘기지 않고 소비만 하는 단축키 — 메모장 토글(`Ctrl`/`Alt`+`Shift`+`M`)과
-/// 대기 탭 이동(`Alt`+`Shift`+`U`). `shared/keys.ts` 의 같은 조합과 맞춘다.
+/// 반복 keydown 을 페이지로 넘기지 않고 소비만 하는 단축키 — 메모장 토글(`Ctrl`/`Alt`+`Shift`+`M`),
+/// 대기 탭 이동(`Alt`+`Shift`+`U`), 안내 창(`Alt`+`Shift`+`/`). `shared/keys.ts` 의 같은 조합과 맞춘다.
 fn is_repeat_consumed_key(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
     let notepad = ctrl != alt && key.eq_ignore_ascii_case("m");
-    let waiting_tab = alt && !ctrl && key.eq_ignore_ascii_case("u");
-    shift && (notepad || waiting_tab)
+    let alt_only = alt && !ctrl && (key.eq_ignore_ascii_case("u") || key == "/");
+    shift && (notepad || alt_only)
 }
 
 /// `shared/keys.ts::keyAction` 의 Windows 분기가 가로채는 조합 중 페이지 밖을 다루는 것 —
 /// `Ctrl+Tab` 탭 순환, `Alt+Shift+방향키` pane 이동, `Ctrl`/`Alt`+`Shift`+문자 표
-/// (`CTRL_SHIFT_KEYS`·분할 `D`), `Alt+Shift+U` 대기 탭 이동, `Ctrl`/`Alt`+숫자 워크스페이스 전환.
-/// 확대(`Ctrl+=/-/0`)는 페이지에 남긴다. 표를 바꾸면 여기도 함께 바꾼다.
+/// (`CTRL_SHIFT_KEYS`·분할 `D`), `Alt+Shift+U` 대기 탭 이동, `Alt+Shift+/` 안내 창,
+/// `Ctrl`/`Alt`+숫자 워크스페이스 전환. 확대(`Ctrl+=/-/0`)와 찾기(`Alt+Shift+F`, 활성 터미널 대상)는 페이지에 남긴다.
+/// 표를 바꾸면 여기도 함께 바꾼다.
 fn is_mast_shortcut(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
     if ctrl && !alt && key == "Tab" {
         return true;
@@ -409,12 +411,9 @@ fn is_mast_shortcut(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
         return false;
     }
     if shift {
-        if key.starts_with("Arrow") {
-            return alt;
-        }
-        // Ctrl+Shift+U 는 페이지 몫이다 — 대기 탭 이동은 Alt 조합만.
-        if key == "u" {
-            return alt;
+        // 방향키·대기 탭·안내 창은 Alt+Shift 만 받는다. Ctrl+Shift 는 페이지(편집기·셸) 몫이다.
+        if alt && (key.starts_with("Arrow") || key == "u" || key == "/") {
+            return true;
         }
         matches!(key, "d" | "w" | "t" | "b" | "n" | "[" | "]" | "q" | "m")
     } else {
@@ -432,22 +431,26 @@ mod tests {
         assert_eq!(key_name(0x33).as_deref(), Some("3"));
         assert_eq!(key_name(0x25).as_deref(), Some("ArrowLeft"));
         assert_eq!(key_name(0xDB).as_deref(), Some("["));
+        assert_eq!(key_name(0xBF).as_deref(), Some("/"));
         assert_eq!(key_name(0x30), None);
         assert_eq!(key_name(0x70), None);
     }
 
     #[test]
-    fn only_notepad_toggle_and_waiting_tab_block_key_repeat() {
+    fn only_toggles_and_waiting_tab_block_key_repeat() {
         assert!(is_repeat_consumed_key("m", true, false, true));
         assert!(is_repeat_consumed_key("M", false, true, true));
         assert!(is_repeat_consumed_key("u", false, true, true));
         assert!(is_repeat_consumed_key("U", false, true, true));
+        assert!(is_repeat_consumed_key("/", false, true, true));
         assert!(!is_repeat_consumed_key("m", true, false, false));
         assert!(!is_repeat_consumed_key("m", false, true, false));
         assert!(!is_repeat_consumed_key("m", true, true, true));
         assert!(!is_repeat_consumed_key("t", true, false, true));
         assert!(!is_repeat_consumed_key("u", true, false, true));
         assert!(!is_repeat_consumed_key("u", false, true, false));
+        assert!(!is_repeat_consumed_key("/", true, false, true));
+        assert!(!is_repeat_consumed_key("/", false, true, false));
         assert!(!is_repeat_consumed_key("ArrowLeft", false, true, true));
     }
 
@@ -465,7 +468,11 @@ mod tests {
         assert!(is_mast_shortcut("u", false, true, true));
         assert!(is_mast_shortcut("2", false, true, false));
         assert!(is_mast_shortcut("2", true, false, false));
+        assert!(is_mast_shortcut("/", false, true, true));
 
+        assert!(!is_mast_shortcut("/", true, false, true));
+        assert!(!is_mast_shortcut("/", true, true, true));
+        assert!(!is_mast_shortcut("/", false, true, false));
         assert!(!is_mast_shortcut("u", true, false, true));
         assert!(!is_mast_shortcut("u", false, true, false));
         assert!(!is_mast_shortcut("ArrowLeft", true, false, true));

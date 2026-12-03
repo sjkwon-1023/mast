@@ -178,16 +178,19 @@ class App {
   private lifecycle: NotepadLifecycle | null = null;
   private draftReporter: MarkdownDraftReporter | null = null;
 
+  // 메모장 서랍과 안내 창이 닫힌 뒤 포커스를 받는 경로 — 활성 pane 에 준다.
+  private focusActivePane(): void {
+    this.wsView.requestFocus({ kind: "activePane" });
+    // requestFocus(activePane)는 다음 렌더에서 해소된다 — 닫힌 직후
+    // 포커스가 body 에 남지 않도록 같은 스냅샷을 한 번 반영한다 (구조·크기 불변).
+    const snapshot = this.store.snapshot;
+    if (snapshot !== null) this.wsView.render(snapshot);
+  }
+
   private notepadHost(): NotepadHost {
     return {
       getSnapshot: () => this.store.snapshot,
-      focusActivePane: () => {
-        this.wsView.requestFocus({ kind: "activePane" });
-        // requestFocus(activePane)는 다음 렌더에서 해소된다 — 서랍이 닫힌 직후
-        // 포커스가 body 에 남지 않도록 같은 스냅샷을 한 번 반영한다 (구조·크기 불변).
-        const snapshot = this.store.snapshot;
-        if (snapshot !== null) this.wsView.render(snapshot);
-      },
+      focusActivePane: () => this.focusActivePane(),
       awaitBootRecovery: () => this.lifecycle?.awaitRecovery() ?? Promise.resolve(),
       awaitDirtyReport: IS_MAC
         ? () => this.lifecycle?.awaitDirtyReport() ?? Promise.resolve()
@@ -283,6 +286,7 @@ class App {
       renameWorkspace: () => this.sidebar.beginRename(),
       closeWorkspace: () => void this.sidebar.closeActive(),
       toggleNotepad: () => this.toggleNotepad(),
+      toggleShortcutHelp: () => this.toggleShortcutHelp(),
       toggleTerminalSearch: () => this.wsView.toggleActiveTerminalSearch(),
       showNotice: (text) => this.flashInfo(text),
     };
@@ -428,6 +432,16 @@ class App {
         // 모듈 로드 실패는 다음 토글에서 다시 시도한다.
         this.notepadModule = null;
         console.error("notepad toggle failed", err);
+        this.showError(formatCommandError(err));
+      });
+  }
+
+  // 안내 창도 첫 키 입력에서만 읽는다. 열림 상태는 모듈이 갖고, 읽기 실패는 다음 키가 다시 읽는다.
+  private toggleShortcutHelp(): void {
+    void import("../features/shortcut-help/view")
+      .then((module) => module.toggleShortcutHelp(() => this.focusActivePane()))
+      .catch((err: unknown) => {
+        console.error("shortcut help toggle failed", err);
         this.showError(formatCommandError(err));
       });
   }

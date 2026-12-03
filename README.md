@@ -129,6 +129,8 @@ the line above, because a zip downloaded in a browser is blocked by Gatekeeper. 
 - **Panes, tabs and workspaces** — split either way and drag to resize; every pane has its own
   tabs, and background tabs keep running.
 - **Find in terminal** — `Alt+Shift+F` (`⌘F` on macOS) searches the active terminal's output.
+- **Shortcut and command list** — `Alt+Shift+/` (`⌘/` on macOS) opens a small window that lists the
+  shortcuts and `mast` commands; it stays open while you keep working.
 - **Agent status and notifications** — running / needs input / done per tab, the agent's last
   message on the workspace card, and a Windows notification when a tab starts waiting.
   Clicking that notification while mast is running opens its tab.
@@ -185,6 +187,7 @@ App shortcuts use `Ctrl+Shift` or `Alt+Shift`; every other key goes to the termi
 | `Ctrl+Shift+N` / `Alt+Shift+N` | New workspace |
 | `Ctrl+Shift+Q` / `Alt+Shift+Q` | Close the workspace |
 | `Ctrl+Shift+M` / `Alt+Shift+M` | Toggle the notepad drawer |
+| `Alt+Shift+/` (macOS `⌘/`) | Show or hide the list of shortcuts and `mast` commands (`Ctrl+Shift+/` goes to the terminal) |
 | `Ctrl+Shift+R` | Reload the window |
 | `Ctrl+V` / `Ctrl+Shift+V` / `Shift+Insert` | Paste |
 | `Ctrl+C` / `Ctrl+Shift+C` | Copy the selection (with nothing selected, `Ctrl+C` interrupts as usual) |
