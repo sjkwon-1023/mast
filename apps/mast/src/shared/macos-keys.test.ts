@@ -45,6 +45,14 @@ describe("native Mac shortcuts", () => {
     expect(keyAction(key("U", { meta: true, ctrl: true, shift: true }), true)).toBeNull();
     expect(keyAction(key("U", { meta: true, shift: true, isComposing: true }), true)).toBeNull();
   });
+  it("opens the terminal search on Cmd+F and leaves Cmd+Shift+F, Ctrl+F and Option combinations to their owners", () => {
+    expect(keyAction(key("f", { meta: true }), true)).toEqual({ type: "toggleTerminalSearch" });
+    expect(keyAction(key("F", { meta: true }), true)).toEqual({ type: "toggleTerminalSearch" });
+    expect(keyAction(key("F", { meta: true, shift: true }), true)).toBeNull();
+    expect(keyAction(key("f", { ctrl: true }), true)).toBeNull();
+    expect(keyAction(key("f", { meta: true, alt: true }), true)).toBeNull();
+    expect(keyAction(key("f", { meta: true, isComposing: true }), true)).toBeNull();
+  });
   it("maps the complete terminal/workspace/pane creation path", () => {
     for (const [value, extra, result] of [
       ["t", {}, { type: "newTab", kind: "terminal" }],

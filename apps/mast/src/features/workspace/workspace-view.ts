@@ -305,6 +305,15 @@ export class WorkspaceView {
     return out;
   }
 
+  /** 활성 pane 에 보이는 터미널의 찾기 줄을 연다·닫는다 (Alt+Shift+F · ⌘F). 보이는 탭이 터미널이 아니면
+   *  (뷰어·빈 pane·죽은 탭) false 다. */
+  toggleActiveTerminalSearch(): boolean {
+    const view = this.focusTarget({ kind: "activePane" });
+    if (!(view instanceof TerminalView)) return false;
+    view.toggleSearch();
+    return true;
+  }
+
   /** pendingFocus 해소 시도. atRender 면 미해소마다 rendersLeft 를 줄이고 0 이
    *  되면 폐기한다 (stale 요청이 보류로 영구히 남지 않게). */
   private tryResolveFocus(atRender: boolean): void {

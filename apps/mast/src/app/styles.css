@@ -964,10 +964,54 @@ body {
   height: 100%;
   min-height: 0;
   overflow: hidden;
+  position: relative;
 }
 
 .term-host .xterm {
   height: 100%;
+}
+
+/* 터미널 찾기 줄 (features/terminal/search.ts) — 터미널 위에 겹쳐 뜬다. 흐름 밖이라 칸 수와 PTY 크기는 그대로다.
+   세로 스크롤바와 겹치지 않도록 오른쪽에서 띄운다. */
+.term-search {
+  position: absolute;
+  top: 6px;
+  right: 18px;
+  max-width: calc(100% - 36px);
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.term-search-input {
+  width: 220px;
+  min-width: 0;
+  padding: 2px 6px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+.term-search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.term-search-status {
+  font-size: 12px;
+  color: var(--warn);
+  white-space: nowrap;
+}
+
+.term-search-status:empty {
+  display: none;
 }
 
 /* xterm 6 은 테마 배경을 행 높이만큼인 `.xterm-scrollable-element` 에만 칠하고, 호스트 전체를

@@ -3491,6 +3491,40 @@ printf '\033]777;notify;mast:idle;reset\007\033]777;notify;mast:needsInput;navig
 11. **Waiting-tab key with a browser page focused.** Focus a browser page and press `Alt+Shift+U`. It
     moves to the next waiting tab, and holding the key does not skip tabs. `Ctrl+Shift+U` goes to the page.
 
+### Unreleased — terminal search field verification (ADR-0007 amendment 2026-12-03, ADR-0030 amendment 2026-12-03)
+
+Pending. Nothing below has been run on a device. Record the app build, the Windows version and the
+shell of the tab with each result. Run items 1–5 again in PowerShell mode (ADR-0037).
+
+1. **Search in scrollback.** Print more output than the screen holds (for example `seq 1 500`).
+   Press `Alt+Shift+F`, type a string that has scrolled out of view and press Enter. The newest
+   match is selected and scrolled into view. Enter goes to the next older match and Shift+Enter to
+   the next newer one; past the oldest match Enter wraps to the newest, and past the newest
+   Shift+Enter wraps to the oldest.
+2. **Korean input in the find box.** With a Korean IME, type a Korean word in the find box and press
+   Enter while the composition is still open. Enter and Esc during composition belong to the IME:
+   no search and no close happen until the composition ends. The next Enter searches.
+3. **Key ownership.** `Alt+Shift+F` opens the bar. `Ctrl+Shift+F` reaches the terminal (a TUI that
+   uses it receives the key) and does not open the bar. Pressing `Alt+Shift+F` again closes the bar
+   and returns focus to the terminal.
+4. **Search while output flows.** Run a command that prints continuously (for example
+   `while true; do date; sleep 0.2; done`) and search for a string in the stream. Search again after
+   more output: the new lines are found, and the UI does not freeze.
+5. **Terminal size with the bar open.** Run `stty size` before opening the bar and again with the bar
+   open. The values are the same, and the bar floats over the top-right of the pane.
+6. **Non-terminal tab.** Make a viewer tab (folder browser) active and press `Alt+Shift+F`. No bar
+   opens, and the status line says `Find works only in a running terminal tab`.
+7. **Closing rules.** The bar closes on a tab switch, a workspace switch and a tab close. Esc returns
+   focus to the terminal and clears the match highlight.
+8. **First open.** The first `Alt+Shift+F` after a fresh start loads the search module, and the bar
+   then opens and searches the same way as on later opens.
+9. **Find box in an inactive split pane.** Split the window, open the bar in pane A, click pane B,
+   then click the find box in pane A and type. The text appears in the find box, does not reach pane B
+   or the shell, and Enter searches pane A. Then click pane B again, click the terminal text of pane A
+   (not the find box) and type: the text goes to pane A's shell.
+10. **Narrow pane.** Make a pane about 200 px wide and open the bar. The bar stays inside the pane, the
+    input shrinks, and with `No matches` shown nothing is cut off on the left.
+
 ## 11. ARM64 cross-build notes
 
 The dev machine that produced this repo's crates is x86_64; the eventual target device policy

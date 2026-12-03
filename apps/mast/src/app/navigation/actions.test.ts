@@ -469,6 +469,59 @@ describe("대기 탭 이동 (Alt+Shift+U)", () => {
   });
 });
 
+describe("터미널 찾기 (Alt+Shift+F · ⌘F)", () => {
+  it("활성 pane 이 터미널이면 찾기 줄 토글을 한 번 부르고 안내는 띄우지 않는다", () => {
+    const host = { ...context(fixture()), toggleTerminalSearch: vi.fn(() => true) };
+    runNavAction(host, { type: "toggleTerminalSearch" });
+    expect(host.toggleTerminalSearch).toHaveBeenCalledOnce();
+    expect(host.showNotice).not.toHaveBeenCalled();
+    expect(host.dispatchUI).not.toHaveBeenCalled();
+  });
+
+  it("보이는 탭이 터미널이 아니면 찾기 줄 대신 상태 줄로 알린다", () => {
+    const host = { ...context(fixture()), toggleTerminalSearch: vi.fn(() => false) };
+    runNavAction(host, { type: "toggleTerminalSearch" });
+    expect(host.showNotice).toHaveBeenCalledWith("Find works only in a running terminal tab");
+    expect(host.dispatchUI).not.toHaveBeenCalled();
+  });
+
+  it("Alt+Shift+F 와 ⌘F 는 토글하고, 반복 keydown 은 소비만 한다. Ctrl+Shift+F 는 터미널로 흘린다", () => {
+    const platforms = [
+      { mac: false, key: "F", modifier: { altKey: true, shiftKey: true }, terminal: { ctrlKey: true, shiftKey: true } },
+      { mac: true, key: "f", modifier: { metaKey: true }, terminal: { metaKey: true, shiftKey: true } },
+    ];
+    for (const { mac, key, modifier, terminal: passThrough } of platforms) {
+      const add = vi.spyOn(window, "addEventListener");
+      const host = { ...context(fixture()), toggleTerminalSearch: vi.fn(() => true) };
+      installNavKeys(host, mac);
+      const call = add.mock.calls.find(([type]) => type === "keydown")!;
+      add.mockRestore();
+      const listener = call[1] as EventListener;
+      const element = document.createElement("div");
+      document.body.append(element);
+      try {
+        const repeat = new KeyboardEvent("keydown", { key, repeat: true, bubbles: true, cancelable: true, ...modifier });
+        element.dispatchEvent(repeat);
+        expect(repeat.defaultPrevented).toBe(true);
+        expect(host.toggleTerminalSearch).not.toHaveBeenCalled();
+
+        const press = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifier });
+        element.dispatchEvent(press);
+        expect(press.defaultPrevented).toBe(true);
+        expect(host.toggleTerminalSearch).toHaveBeenCalledOnce();
+
+        const other = new KeyboardEvent("keydown", { key: "F", bubbles: true, cancelable: true, ...passThrough });
+        element.dispatchEvent(other);
+        expect(other.defaultPrevented).toBe(false);
+        expect(host.toggleTerminalSearch).toHaveBeenCalledOnce();
+      } finally {
+        window.removeEventListener("keydown", listener, { capture: true });
+        element.remove();
+      }
+    }
+  });
+});
+
 describe("알림 클릭 (handleNotificationClick)", () => {
   afterEach(() => document.body.replaceChildren());
 

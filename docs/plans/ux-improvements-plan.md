@@ -54,6 +54,8 @@
 - 내장 브라우저 페이지에 키보드 포커스가 있을 때 앱 단축키를 메인 UI 로 넘기는 목록(`src-tauri/src/browser/windows.rs`·
   `browser/macos.rs` 의 `is_mast_shortcut`, macOS 의 `ansi_key`)에도 같은 PR 이 새 키를 넣는다. Windows 는 alt 한정이다.
   토글과 대기 탭 이동은 그 경로에서도 반복 keydown 을 소비만 한다(전달되는 합성 이벤트에는 repeat 가 없다).
+  검색 키(F)는 넘기지 않는다 — 검색 대상은 활성 터미널이고, 페이지에 포커스가 있으면 활성 탭이 터미널이 아니다.
+  macOS 의 `⌘F` 는 페이지 자신의 찾기 키이기도 하다.
 - 안내 창(C4)은 **표시용 표** 하나를 읽는다. 표의 각 항목은 (키 조합, 설명)이고, 테스트가 표의 모든 전역 키 조합을 `keyAction` 에 넣어
   설명된 동작이 나오는지 Windows·macOS 양쪽으로 확인한다. `keyAction` 의 기존 분기는 표 판정기로 옮기지 않는다.
 
@@ -204,17 +206,20 @@ ARM64 clippy 와 나머지 필터는 PR CI 가 본다. 셸·CLI 스크립트를 
 - 소유 파일: `apps/mast/package.json`, `package-lock.json`, `src/features/terminal/view.ts`, `features/workspace/workspace-view.ts`
   (활성 터미널 뷰에 닿는 데 필요하면), `app/navigation/actions.ts`·테스트, `app/main.ts`, `shared/keys.ts`·테스트, `app/styles.css`,
   새 파일 `features/terminal/search.ts`·`search.test.ts`; `README.md`, `docs/adr/0007-keyboard-model.md`,
-  `docs/adr/0030-optional-runtime-cost.md`, `docs/WINDOWS-BUILD.md` §10; 브라우저 포커스 중 전달 목록
-  `apps/mast/src-tauri/src/browser/windows.rs`·`browser/macos.rs`.
+  `docs/adr/0030-optional-runtime-cost.md`, `docs/WINDOWS-BUILD.md` §10.
 - 변경 동작: `@xterm/addon-search`(후보 0.16.0 — 설치해 xterm 6.0.0 과 맞는지 확인하고 lock 에 고정)를 첫 검색 때 동적 import 한다.
-  찾기 줄은 pane 위에 겹쳐 뜨고 PTY 크기를 바꾸지 않는다. 대소문자 무시 literal 검색. Enter 다음, Shift+Enter 이전, 끝에서 순환,
+  찾기 줄은 pane 위에 겹쳐 뜨고 PTY 크기를 바꾸지 않는다. 대소문자 무시 literal 검색. Enter 는 가장 최근 출력에서 시작해 위(더 오래된 쪽)로, Shift+Enter 는 아래(더 최근 쪽)로 찾고 끝에서 순환,
   Esc 로 닫고 터미널로 포커스를 돌린다. 일치 없음은 찾기 줄에 표시한다. 현재 일치 항목만 표시하고 전체 강조는 넣지 않는다.
   활성 탭이 터미널이 아니면 상태 줄로 알린다. 탭·워크스페이스가 바뀌면 찾기 줄을 닫고 애드온을 해제한다.
-  브라우저 포커스 중 전달 목록에 F 를 넣을 때 Windows `is_mast_shortcut` 의 alt 한정 키(방향키·U·F)를 한 조건으로 묶는다.
+  찾기 줄이 열려 있는 터미널로 밖에서 오는 포커스(다른 pane 에서 넘어온 뒤의 포커스 보상)는 찾기 입력칸이 받는다.
+  포커스가 이미 그 터미널 안(본문이나 찾기 입력칸)에 있으면 누른 곳에 둔다. 모듈을 읽는 동안 포커스가 다른 곳으로
+  옮겨졌으면 찾기 줄을 열지 않고, 읽는 동안 키를 한 번 더 누르면 닫힌 상태로 끝난다. 찾기 입력칸의 Enter 는 진행 중인
+  스크롤 복원을 끝내 찾은 위치를 지킨다. 찾기 줄은 pane 마다 따로 열릴 수 있다.
+  찾기는 Enter 를 누를 때 실행한다(입력할 때마다 버퍼를 훑지 않는다).
 - 완료 조건: 실제 xterm(테스트는 기존 방식대로)으로 스크롤백·한글·wide 문자·일치 없음·검색 중 출력 증가·로딩 중 탭 닫힘을 검증한다.
   찾기 줄의 Enter·Esc 는 조합 중이면 조합이 먼저다. 검색어가 PTY 로 가지 않는다. 검색 모듈과 애드온이 진입 번들의 정적 import 에 없다.
   기존 IME 어댑터 테스트와 `tooling/ime-composition.test.ts` 가 통과한다.
-- 로컬 게이트: 공통 명령 + `cd apps/mast && npm ls @xterm/xterm @xterm/addon-search` + Windows clippy + `cargo.exe test … browser`.
+- 로컬 게이트: 공통 명령 + `cd apps/mast && npm ls @xterm/xterm @xterm/addon-search`. Rust 는 고치지 않는다.
 - 넣지 않는 것: 죽은 탭의 기록 뷰 검색, 정규식·단어 단위 옵션, 이전/다음 버튼, 검색 이력.
 
 ### C4 — 단축키·명령 안내 창 (PR C)
@@ -229,6 +234,8 @@ ARM64 clippy 와 나머지 필터는 PR CI 가 본다. 셸·CLI 스크립트를 
   `mast ls`·`send`·`open`·`diff`·`config`·`update`·`browser`·`id`·`layout` 의 한 줄 설명이다 (실제 CLI 와 대조). PowerShell 모드에서는
   `mast update` 만 안내한다. 터미널·뷰어 한정 키(복사·붙여넣기 등)는 담당 표면을 적어 안내하고 전역 키로 만들지 않는다.
   `mast read` 는 C8 이 기능과 함께 넣는다.
+- 브라우저 포커스 중 전달 목록에 `/` 를 넣을 때 Windows `is_mast_shortcut` 의 alt 한정 키(방향키·U·`/`)를 한 조건으로 묶는다
+  (PR A 검수에서 미룬 정리).
 - 완료 조건: 같은 키와 Esc(창에 포커스가 있을 때)로 닫힌다. 닫으면 이전 포커스로 돌아간다. 메모장과 함께 열려도 서로를 닫지 않는다.
   내장 브라우저는 기존 `dialog[open]` 감지로 숨는다. 모듈이 진입 번들의 정적 import 에 없다. 기존 Alt 길게 누르기 배지는 그대로 동작한다.
   위치·크기 저장, 드래그, 클릭 실행, 명령 입력은 넣지 않는다.

@@ -128,6 +128,7 @@ the line above, because a zip downloaded in a browser is blocked by Gatekeeper. 
 
 - **Panes, tabs and workspaces** — split either way and drag to resize; every pane has its own
   tabs, and background tabs keep running.
+- **Find in terminal** — `Alt+Shift+F` (`⌘F` on macOS) searches the active terminal's output.
 - **Agent status and notifications** — running / needs input / done per tab, the agent's last
   message on the workspace card, and a Windows notification when a tab starts waiting.
   Clicking that notification while mast is running opens its tab.
@@ -175,6 +176,7 @@ App shortcuts use `Ctrl+Shift` or `Alt+Shift`; every other key goes to the termi
 | `Alt+Shift+↑ ↓ ← →` | Move to the neighboring pane |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab in the pane |
 | `Alt+Shift+U` (macOS `⌘⇧U`) | Next tab waiting for your input (`Ctrl+Shift+U` goes to the terminal) |
+| `Alt+Shift+F` (macOS `⌘F`) | Find text in the active terminal (Enter searches up from the newest output, Shift+Enter searches down, Esc closes; `Ctrl+Shift+F` goes to the terminal) |
 | `Ctrl+Shift+T` / `Alt+Shift+T` | New terminal tab |
 | `Ctrl+Shift+B` / `Alt+Shift+B` | New folder browser tab |
 | `Ctrl+Shift+W` / `Alt+Shift+W` | Close the tab |

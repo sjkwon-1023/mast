@@ -206,6 +206,16 @@ describe("keyAction", () => {
     expect(keyAction(spec({ key: "u", alt: true }))).toBeNull();
   });
 
+  it("터미널 찾기는 Alt+Shift+F 뿐이다 — Ctrl+Shift+F·Ctrl+Alt+Shift+F·plain Alt+F·Ctrl+F·조합 중은 터미널 몫", () => {
+    expect(keyAction(spec({ key: "F", alt: true, shift: true }))).toEqual({ type: "toggleTerminalSearch" });
+    expect(keyAction(spec({ key: "f", alt: true, shift: true }))).toEqual({ type: "toggleTerminalSearch" });
+    expect(keyAction(spec({ key: "F", ctrl: true, shift: true }))).toBeNull();
+    expect(keyAction(spec({ key: "F", ctrl: true, alt: true, shift: true }))).toBeNull();
+    expect(keyAction(spec({ key: "F", alt: true, shift: true, isComposing: true }))).toBeNull();
+    expect(keyAction(spec({ key: "f", alt: true }))).toBeNull();
+    expect(keyAction(spec({ key: "f", ctrl: true }))).toBeNull();
+  });
+
   it("Ctrl+Shift+C / Ctrl+Shift+V 는 절대 매칭되지 않는다 — 복사·붙여넣기 관례", () => {
     expect(keyAction(spec({ key: "C", ctrl: true, shift: true }))).toBeNull();
     expect(keyAction(spec({ key: "c", ctrl: true, shift: true }))).toBeNull();

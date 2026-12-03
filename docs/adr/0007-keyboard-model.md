@@ -267,3 +267,52 @@ Verification: `keys.test.ts` and `macos-keys.test.ts` cover the mapping, with `C
 the order, the wrap and the candidate rules. `actions.test.ts` covers the step order, the stop on
 failure, an unknown tab, the empty and only-current cases, and repeated keys in happy-dom. Windows
 and macOS device checks have not been run.
+
+## 2026-12-03 amendment: `Alt+Shift+F` finds text in the active terminal
+
+The interception list gains one key: Windows `Alt+Shift+F`, macOS `⌘F`. As with `Alt+Shift+U`, the
+Windows form takes `Alt+Shift` only, so `Ctrl+Shift+F` and `Ctrl+Alt+Shift+F` go to the terminal.
+On macOS `⌘F` has no Shift form. The key is matched by hand in `keyAction`.
+
+- **Target.** The live terminal shown in the active pane. Any other shown tab (a viewer, a browser,
+  the record of a dead tab, an empty pane) opens no bar: the status line says
+  `Find works only in a running terminal tab`, and the model does not change. When a browser page
+  has keyboard focus, the key does not reach the main UI, so there is no bar and no status line
+  either (see Not forwarded).
+- **Bar.** One text box (`Find in terminal`) and a `No matches` status, floating over the pane
+  content. It does not resize the terminal and does not send its text to the PTY.
+- **Matching.** Case-insensitive literal search with the `@xterm/addon-search` defaults, run on Enter.
+  Enter searches up from the newest output toward older output, and Shift+Enter searches down toward
+  newer output; both wrap around. A new query's first Enter goes to the newest match, because the
+  selection is cleared when the query changes. Only the current match is shown, as the
+  terminal selection. Decorations are not used, because they need `allowProposedApi`. An Enter in the
+  find box also ends a scroll restore that is still running, so the next output does not scroll the
+  view away from the match and back to the restored position.
+- **Closing.** The same key or Esc closes the bar and returns focus to the terminal. A tab hide or
+  close, or a workspace switch, closes it without moving focus. Closing clears the selection and
+  disposes the addon.
+- **Focus.** While the bar is open, focus that arrives at its terminal view from outside goes to the
+  find box, not the shell. Focus that is already inside the view stays where the user put it: a click
+  on the terminal body types into the shell, and a click on the find box types into the box. If focus
+  moves to another element while the module loads, the bar does not open.
+- **Copy.** A match is the terminal selection and follows the selection rules: a click inside the
+  terminal clears it, and with the selection still in place, `Ctrl+C` in the terminal copies it.
+- **Repeat.** A repeated keydown is consumed and does not toggle the bar.
+- **Not forwarded.** The browser-page forwarding list does not carry `F`. The search target is the
+  active terminal, and a focused page is not a terminal tab. On macOS `⌘F` is also the page's own
+  find key.
+- **Load.** The search module and the addon load on the first open (`TerminalView.openSearch`). A
+  second press while the module is still loading ends with the bar closed: the finished load closes
+  the bar that the first press opened and returns focus to the terminal.
+
+Verification: `keys.test.ts` and `macos-keys.test.ts` cover the mapping, including `Ctrl+Shift+F`,
+`Ctrl+Alt+Shift+F`, composition, plain `Alt+F`, `⌘⇧F` and `⌃F` returning null. `actions.test.ts`
+covers the toggle, the status line for a non-terminal tab, repeat consumption and the pass-through.
+`features/terminal/search.test.ts` runs real `@xterm/xterm` 6.0.0 and `@xterm/addon-search` 0.16.0
+in happy-dom: next, previous and wrap, no match, scrollback, Korean and wide characters, output
+during a search, closing (selection cleared, addon disposed), Esc, Enter during composition, and the
+`TerminalView` and `WorkspaceView` paths (hide, close, focus already inside the view staying where it
+is and focus from outside going to the find box, focus moved or dispose during a module load, a
+second press during a module load ending closed, bar keys other than Enter not cancelling a pending
+scroll restore while Enter ends it and keeps the match in view, repeated toggles that dispose each
+addon). Windows WebView2 and macOS WKWebView key delivery are field checks in WINDOWS-BUILD §10.
