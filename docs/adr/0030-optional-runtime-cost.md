@@ -20,3 +20,17 @@
 검증은 리셋 트리거 조합, 활동 리스너의 비활성화, 비동기 뷰어의 닫기·갱신·포커스·실패
 경로를 대상으로 한다. 프로덕션 번들의 정적 import 그래프에서 뷰어와 Markdown 파서가
 제외되는지도 확인한다. 번들 크기 감소를 실제 RAM 감소량으로 해석하지 않는다.
+
+## 2026-12-03 amendment: terminal search costs nothing before its first use
+
+The find bar (ADR-0007 amendment 2026-12-03) adds one module and one addon. Their cost is paid only
+when the bar is used.
+
+- Before the first `Alt+Shift+F`, a terminal view creates no search addon, listener or timer. The
+  module (`features/terminal/search.ts`) and `@xterm/addon-search` load through a dynamic import.
+- In the production build the module and the addon are not in the entry chunk. The one dynamic import
+  in `TerminalView.openSearch` is the only reference to them, and the remote (phone) bundle carries
+  neither.
+- While the bar is open, the addon keeps its own listeners and a short-lived line cache; closing the
+  bar disposes the addon and releases all of it.
+- A failed module load is not kept by the app. The next `Alt+Shift+F` reads the module again.

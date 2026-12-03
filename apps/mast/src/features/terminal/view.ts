@@ -46,6 +46,8 @@ import type { GateResult } from "./attach-gate";
 import { installImeCommitDiagnostics, log } from "../../infrastructure/logging";
 import type { ImeCommitDiagnostics } from "../../infrastructure/logging";
 import type { SettlePoll } from "./scroll";
+// 타입만 가져온다 — 찾기 모듈과 검색 애드온은 첫 열기 때 openSearch 가 동적으로 읽는다.
+import type { TerminalSearchBar } from "./search";
 import "@xterm/xterm/css/xterm.css";
 
 // 막대의 트랙·슬라이더는 pointerdown 을 preventDefault 하므로 호환 mousedown 이 오지 않는다.
@@ -53,6 +55,9 @@ const RESTORE_CANCEL_EVENTS = ["keydown", "wheel", "pointerdown"] as const;
 
 // xterm 6 의 스크롤바는 .xterm-viewport 밖의 SmoothScrollableElement 막대다.
 const XTERM_SCROLLBAR = ".xterm-scrollable-element > .scrollbar";
+
+// 찾기 줄은 터미널 루트 안에 붙지만 그 입력은 터미널 조작이 아니다 (search.ts).
+const TERM_SEARCH = ".term-search";
 
 // 뷰만 소유한다. PTY 세션 수명은 Dispatcher가 관리한다 (ADR-0004, ADR-0019).
 export class TerminalView {
@@ -91,6 +96,10 @@ export class TerminalView {
   private releaseLatchOnNextChunk = false;
 
   private hasScrollback = false;
+
+  // 열린 찾기 줄. 숨김은 세대를 올려 읽는 도중이던 찾기가 뷰에 붙지 않게 한다. 탭 닫힘은 disposed 검사가 막는다.
+  private search: TerminalSearchBar | null = null;
+  private searchGeneration = 0;
 
   private enqueueWrite(data: string): void {
     this.writeQueue = this.writeQueue
@@ -166,6 +175,8 @@ export class TerminalView {
       this.ime?.flush();
       // 숨김 뒤에는 확정 묶음을 이어 볼 수 없다 — 남은 관찰을 중단으로 정산한다.
       this.imeDiag?.interrupt();
+      this.searchGeneration++;
+      this.search?.close(false);
     }
     this.root.style.display = v ? "" : "none";
     if (v) this.scheduleFit();
@@ -195,7 +206,45 @@ export class TerminalView {
       this.focusPending = true;
       return;
     }
-    this.term.focus();
+    if (this.search === null) {
+      this.term.focus();
+      return;
+    }
+    // 포커스가 이미 이 뷰 안(터미널 본문이나 입력칸)에 있으면 누른 곳에 둔다. 밖에서 온 포커스만 입력칸이 받는다.
+    if (!this.root.contains(document.activeElement)) this.search.focus();
+  }
+
+  /** 찾기 줄을 연다 — 이미 열려 있으면 닫고 포커스를 터미널로 돌린다 (Alt+Shift+F · ⌘F). */
+  toggleSearch(): void {
+    if (this.disposed || !this.opened) return;
+    if (this.search !== null) {
+      this.search.close(true);
+      return;
+    }
+    void this.openSearch();
+  }
+
+  private async openSearch(): Promise<void> {
+    const generation = this.searchGeneration;
+    const focusAtStart = document.activeElement;
+    try {
+      const { openTerminalSearch } = await import("./search");
+      if (this.disposed || generation !== this.searchGeneration) return;
+      // 읽는 동안 토글이 한 번 더 왔다면 앞선 읽기가 연 찾기 줄을 닫고 끝낸다.
+      if (this.search !== null) {
+        this.search.close(true);
+        return;
+      }
+      // 모듈을 읽는 동안 사용자가 다른 요소로 포커스를 옮겼다면 열지 않는다. 열면 입력칸이 그 포커스를 빼앗는다.
+      if (document.activeElement !== focusAtStart) return;
+      this.search = openTerminalSearch(this.term, this.root, (restoreFocus) => {
+        this.search = null;
+        if (restoreFocus) this.term.focus();
+      });
+    } catch (err) {
+      // 실패를 기억하지 않는다 — 다음 Alt+Shift+F 가 다시 읽는다.
+      console.error("terminal search failed", err);
+    }
   }
 
   // bracketed paste 추적은 xterm이 맡는다. raw escape를 직접 조립하지 않는다.
@@ -567,14 +616,17 @@ export class TerminalView {
   }
 
   private readonly onUserInterrupt = (ev: Event): void => {
+    const fromSearch = ev.target instanceof Element && ev.target.closest(TERM_SEARCH) !== null;
+    // 찾기 줄에서는 Enter 만 복원을 끝낸다. 찾은 일치를 지키려고 맨 아래로 내리지 않는다.
+    if (fromSearch && !(ev instanceof KeyboardEvent && ev.key === "Enter")) return;
     // pane 포커스·텍스트 선택 클릭은 복원을 취소하지 않는다. 막대의 트랙·슬라이더만 조작이다.
     if (ev.type === "pointerdown") {
       const target = ev.target;
       if (!(target instanceof Element) || target.closest(XTERM_SCROLLBAR) === null) return;
     }
 
-    // 키 입력은 래치를 해제한다. 휠·스크롤바는 사용자가 고른 위치이므로 지연 해제도 버린다.
-    if (ev.type === "keydown") {
+    // 키 입력은 래치를 해제한다. 휠·스크롤바·찾기 Enter 는 사용자가 고른 위치이므로 지연 해제도 버린다.
+    if (ev.type === "keydown" && !fromSearch) {
       this.releaseScrollLatch();
     } else {
       this.latchedByRestore = false;

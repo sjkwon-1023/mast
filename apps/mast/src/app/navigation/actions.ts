@@ -30,6 +30,9 @@ export interface NavigationContext {
   /** 상태 줄에 잠깐 보였다 사라지는 안내(`flashInfo`). 모델은 바꾸지 않는다.
    *  생략하면 안내를 버린다 — 상태 줄이 없는 키 배선 테스트 경로. */
   showNotice?(text: string): void;
+  /** 활성 pane 에 보이는 살아 있는 터미널의 찾기 줄을 연다·닫는다. 대상이 터미널이 아니면 false
+   *  (안내 문구는 여기서 상태 줄로 보낸다). 생략하면 터미널이 없는 것으로 본다. */
+  toggleTerminalSearch?(): boolean;
 }
 
 // 가로채기 목록의 키는 대상이 없어도 소비한다. capture로 xterm보다 먼저 처리한다.
@@ -55,7 +58,7 @@ export function installNavKeys(context: NavigationContext, mac = IS_MAC): void {
       ev.stopPropagation();
       // 반복 keydown 은 토글 키·대기 탭 이동에서 소비만 한다.
       // 서랍의 열림·닫힘 흔들림과 탭 건너뛰기를 막기 위해서다.
-      if ((action.type === "toggleNotepad" || action.type === "nextNeedsInputTab") && ev.repeat) return;
+      if ((action.type === "toggleNotepad" || action.type === "nextNeedsInputTab" || action.type === "toggleTerminalSearch") && ev.repeat) return;
       runNavAction(context, action);
     },
     { capture: true },
@@ -100,6 +103,12 @@ export function runNavAction(context: NavigationContext, action: KeyAction): voi
     const target = findNextNeedsInputTab(snapshot);
     if (target === null) context.showNotice?.("No tabs need input");
     else void revealTab(context, target);
+    return;
+  }
+  if (action.type === "toggleTerminalSearch") {
+    if (context.toggleTerminalSearch?.() !== true) {
+      context.showNotice?.("Find works only in a running terminal tab");
+    }
     return;
   }
   if (action.type === "switchWorkspace") {

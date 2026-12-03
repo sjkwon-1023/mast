@@ -283,6 +283,7 @@ class App {
       renameWorkspace: () => this.sidebar.beginRename(),
       closeWorkspace: () => void this.sidebar.closeActive(),
       toggleNotepad: () => this.toggleNotepad(),
+      toggleTerminalSearch: () => this.wsView.toggleActiveTerminalSearch(),
       showNotice: (text) => this.flashInfo(text),
     };
     this.installWindowFocus();
