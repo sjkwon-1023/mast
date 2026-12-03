@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { detectNeedsInputOnset, needsInputToasts, needsInputToastTargets } from "./needs-input";
+import { detectNeedsInputOnset, findNextNeedsInputTab, needsInputToasts, needsInputToastTargets } from "./needs-input";
 import type { OnsetTab, OnsetWorkspace, TabOnset } from "./needs-input";
 import snapshotFixtureJson from "../../../../../fixtures/stage10-snapshot.json";
-import type { AgentStatus, StateSnapshot, TabId, WorkspaceId } from "../../shared/types";
+import type {
+  AgentStatus,
+  Pane,
+  StateSnapshot,
+  Tab,
+  TabId,
+  TerminalStatus,
+  Workspace,
+  WorkspaceId,
+} from "../../shared/types";
 
 function statuses(entries: [TabId, AgentStatus][]): Map<TabId, AgentStatus> {
   return new Map(entries);
@@ -198,8 +207,8 @@ describe("needsInputToasts", () => {
     const targets = needsInputToastTargets(onsets, 2, true);
 
     expect(needsInputToasts(targets, workspaces)).toEqual([
-      { title: "mast — ws 1 · tab 11", body: "approve rm -rf build?", logLabel: "ws 1 #11" },
-      { title: "mast — ws 1 · tab 12", body: "pick a branch", logLabel: "ws 1 #12" },
+      { title: "mast — ws 1 · tab 11", body: "approve rm -rf build?", logLabel: "ws 1 #11", tabId: 11 },
+      { title: "mast — ws 1 · tab 12", body: "pick a branch", logLabel: "ws 1 #12", tabId: 12 },
     ]);
   });
 
@@ -234,5 +243,110 @@ describe("needsInputToasts", () => {
   it("스냅샷에서 찾을 수 없는 대상은 건너뛴다", () => {
     const workspaces = [ws(1, [tab(11, "needsInput")])];
     expect(needsInputToasts([onset(1, 99), onset(9, 11)], workspaces)).toEqual([]);
+  });
+});
+
+function termTab(
+  id: TabId,
+  agentStatus: AgentStatus,
+  options: { status?: TerminalStatus; notification?: Tab["notification"] } = {},
+): Tab {
+  return {
+    id,
+    title: "Terminal",
+    kind: { type: "terminal", ptySession: id, status: options.status ?? { type: "running" }, cwd: null },
+    notification: options.notification ?? "none",
+    lastActivityMs: null,
+    agentStatus,
+    lastAgentMessage: null,
+  };
+}
+
+function paneOf(id: number, activeTab: TabId | null, tabs: Tab[]): Pane {
+  return { id, tabs, activeTab };
+}
+
+/** 레이아웃 트리는 이 판정이 읽지 않으므로 활성 pane 하나의 leaf 로만 채운다. */
+function workspaceOf(id: WorkspaceId, activePane: number, panes: Pane[]): Workspace {
+  return {
+    id,
+    name: `ws ${id}`,
+    rootPath: null,
+    distro: null,
+    gitBranch: null,
+    gitDirty: null,
+    layout: { type: "leaf", pane: activePane },
+    panes: Object.fromEntries(panes.map((p) => [String(p.id), p])),
+    activePane,
+    viewerPane: null,
+    agentStatus: "idle",
+    lastAgentMessage: null,
+  };
+}
+
+function snapshotOf(workspaces: Workspace[], activeWorkspace: WorkspaceId | null): StateSnapshot {
+  return { revision: 1, state: { workspaces, activeWorkspace, nextId: 100, revision: 1 } };
+}
+
+/** 두 워크스페이스 샘플. 배열 순서는 ws1 → ws2, ws1 의 pane 은 삽입 순서가 20·5·9 라서
+ *  pane ID 순서(5 → 9 → 20)가 삽입 순서와 다르다. 대기 탭은 91·201·301 이다. */
+function sample(ws1Pane: number, ws2Pane = 3): Workspace[] {
+  return [
+    workspaceOf(1, ws1Pane, [
+      paneOf(20, 201, [termTab(201, "needsInput")]),
+      paneOf(5, 50, [termTab(50, "idle")]),
+      paneOf(9, 91, [termTab(90, "idle"), termTab(91, "needsInput")]),
+    ]),
+    workspaceOf(2, ws2Pane, [paneOf(3, 301, [termTab(301, "needsInput")])]),
+  ];
+}
+
+describe("findNextNeedsInputTab", () => {
+  it("현재 위치(대기 탭이 아님) 다음부터 워크스페이스 순·pane ID 순·탭 순으로 찾고, 같은 제목의 탭은 id 로 구별한다", () => {
+    // 현재 탭 50(pane 5, idle) 다음은 pane 9 의 90(대기 아님)을 건너 91 이다 — 삽입 순서의 201 이 아니다.
+    expect(findNextNeedsInputTab(snapshotOf(sample(5), 1))).toBe(91);
+    expect(findNextNeedsInputTab(snapshotOf(sample(9), 1))).toBe(201);
+    expect(findNextNeedsInputTab(snapshotOf(sample(20), 1))).toBe(301);
+  });
+
+  it("마지막 후보 다음은 처음 후보로 순환한다", () => {
+    // 활성 워크스페이스 2 의 현재 탭 301 이 마지막 후보이므로 원형으로 돌아 처음 후보 91 이다.
+    expect(findNextNeedsInputTab(snapshotOf(sample(5, 3), 2))).toBe(91);
+  });
+
+  it("현재 탭이 유일한 후보면 현재 탭을 돌려준다 — 호출자는 이동하지 않는다", () => {
+    const only = [workspaceOf(1, 2, [paneOf(2, 7, [termTab(7, "needsInput")])])];
+    expect(findNextNeedsInputTab(snapshotOf(only, 1))).toBe(7);
+  });
+
+  it("후보가 없으면 null", () => {
+    const idle = [workspaceOf(1, 2, [paneOf(2, 7, [termTab(7, "idle"), termTab(8, "running")])])];
+    expect(findNextNeedsInputTab(snapshotOf(idle, 1))).toBeNull();
+    expect(findNextNeedsInputTab(snapshotOf([], null))).toBeNull();
+  });
+
+  it("활성 워크스페이스가 없으면 배열 처음부터 찾는다", () => {
+    expect(findNextNeedsInputTab(snapshotOf(sample(5), null))).toBe(91);
+  });
+
+  it("터미널이 running 이고 needsInput 인 탭만 후보다 — 종료·미시작 터미널과 뷰어는 아니다", () => {
+    const viewer: Tab = {
+      ...termTab(3, "needsInput"),
+      kind: { type: "textViewer", path: "/n.txt", scrollTop: 0 },
+    };
+    const tabs = [
+      termTab(1, "needsInput", { status: { type: "exited", code: 0, endedAtMs: 1 } }),
+      termTab(2, "needsInput", { status: { type: "notStarted" } }),
+      viewer,
+      termTab(4, "running"),
+    ];
+    const workspaces = [workspaceOf(1, 2, [paneOf(2, 4, tabs)])];
+    expect(findNextNeedsInputTab(snapshotOf(workspaces, 1))).toBeNull();
+  });
+
+  it("unread 여부와 무관하다 — 알림이 읽히지 않은 대기 탭도, 없는 대기 탭도 후보다", () => {
+    const tabs = [termTab(4, "idle"), termTab(5, "needsInput", { notification: "unread" }), termTab(6, "needsInput")];
+    expect(findNextNeedsInputTab(snapshotOf([workspaceOf(1, 2, [paneOf(2, 4, tabs)])], 1))).toBe(5);
+    expect(findNextNeedsInputTab(snapshotOf([workspaceOf(1, 2, [paneOf(2, 5, tabs)])], 1))).toBe(6);
   });
 });

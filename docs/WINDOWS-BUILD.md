@@ -3451,6 +3451,46 @@ the QR do not depend on the tab shell.
 6. **Tunnel down.** Disconnect Tailscale on the phone while the page is open. The page reports a
    connection failure rather than hanging, and recovers after Tailscale reconnects.
 
+### Unreleased — notification navigation field verification (ADR-0006 amendment 2026-12-02, ADR-0007)
+
+Pending. Nothing below has been run on a device. Record the app build, the Windows version and the
+shell of the tab with each result. A needsInput tab is made by resetting it to idle first, so the
+onset fires:
+
+```bash
+printf '\033]777;notify;mast:idle;reset\007\033]777;notify;mast:needsInput;navigation check\007'
+```
+
+1. **Visible toast click.** mast is open in the background and the toast is on screen. Click it.
+   The main window comes to the front, the tab's workspace and pane become active, and typed text
+   reaches that terminal.
+2. **Notification-centre click.** Let the toast go to the notification centre, then click it there.
+   Same result as item 1.
+3. **Minimized, other app, other workspace, background tab.** Repeat item 1 with mast minimized,
+   with another application focused, with the tab in another workspace, and with the tab behind
+   another tab in its pane. Each reveals the tab.
+4. **Moved or closed tab.** Run each case separately: after the toast appears, change the tab, then click.
+   - *Moved:* move the tab to another pane. The click finds its current position and opens it there:
+     its workspace and pane become active and the tab is the active tab of that pane. No error is shown.
+   - *Closed:* close the tab. Nothing moves, no other tab is opened in its place, and no error is shown.
+5. **Typing after the click.** Type a short string right after the click. It reaches the revealed
+   terminal. Repeat with a built-in browser tab in the same pane; the browser must not take the text.
+6. **Single instance.** Clicking the notification in the notification centre does not start a
+   second mast window.
+7. **Waiting-tab key delivery (ADR-0007).** `Alt+Shift+U` (`⌘⇧U` on macOS) moves to the next waiting
+   tab. `Ctrl+Shift+U` reaches the terminal and does not move.
+8. **Toast click with a built-in browser tab open.** Keep a browser tab open in mast, minimize mast or
+   cover it with another window, and click a needsInput toast. The main window comes to the front.
+   Typing afterwards reaches the revealed terminal, not the browser page.
+9. **Toast click for a visible tab while the notepad has the caret.** Put the caret in the notepad
+   drawer, switch to another application, then click the toast of a tab that is already visible.
+   Typing afterwards reaches that terminal.
+10. **Toast click while a browser page in another pane has focus.** Focus a browser page in one pane,
+    then click the toast of a tab elsewhere. The active pane is the target tab's pane after the click,
+    not the browser's pane. Typing afterwards reaches the revealed terminal.
+11. **Waiting-tab key with a browser page focused.** Focus a browser page and press `Alt+Shift+U`. It
+    moves to the next waiting tab, and holding the key does not skip tabs. `Ctrl+Shift+U` goes to the page.
+
 ## 11. ARM64 cross-build notes
 
 The dev machine that produced this repo's crates is x86_64; the eventual target device policy

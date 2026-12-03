@@ -228,3 +228,42 @@ amendment (`altArrowSequence`), and item 5 of the 2026-09-23 amendment, which sa
 
 Verification: Linux only, against the 6.0.0 browser build in happy-dom. Windows WebView2 and macOS
 WKWebView delivery are field checks in WINDOWS-BUILD §10.
+
+## 2026-12-02 amendment: `Alt+Shift+U` moves to the next tab waiting for input
+
+The interception list gains one key: Windows `Alt+Shift+U`, macOS `⌘⇧U`. As decided on 2026-12-02,
+the new keys take the `Alt+Shift` form only, and `Ctrl+Shift+U` goes to the terminal. The key is
+matched by hand, not through `CTRL_SHIFT_KEYS`, because that table gives each letter both aliases.
+
+- **Waiting tab.** A terminal tab whose terminal is `running` and whose `agentStatus` is
+  `needsInput`. Its unread state does not matter.
+- **Order.** Workspaces in sidebar order, pane IDs ascending inside a workspace, tab order inside a
+  pane. The search starts after the current tab (active workspace, active pane, active tab) and
+  wraps. A current tab that is not waiting is still the reference point. If the current tab is the
+  only waiting tab, nothing moves.
+- **Moving.** `activateTab`, `focusPane`, `switchWorkspace`, each sent through the UI dispatch path
+  only when it changes something, in that order. The workspace switch goes last because the core's
+  `ActivateTab` and `FocusPane` also apply to an inactive workspace, so the destination is drawn once
+  in its final state. A step that returns no output stops the rest. `revealTab(tabId)` is the single
+  entry point; the toast-click path reaches it through `handleNotificationClick` (ADR-0006 amendment
+  2026-12-02).
+- **Focus.** The key follows the other move keys: an input marked `data-keep-focus` keeps the focus
+  and the move does not take it away. The toast click is the one path that blurs such an input, and
+  only for the tab it opens (ADR-0006 amendment 2026-12-02).
+- **Browser page.** While a built-in browser page holds focus, the native key handlers forward the
+  key to the main UI like the other mast shortcuts (`browser/windows.rs`, `browser/macos.rs`). On
+  Windows only `Alt+Shift+U` is forwarded; `Ctrl+Shift+U` stays with the page. A forwarded event has
+  no `repeat` flag, so the native handler consumes repeated keydowns itself, as it already does for
+  the notepad toggle.
+- **No waiting tab.** The status line shows `No tabs need input` through the info notice (`flashInfo`),
+  which hides it after `INFO_TTL_MS` (4 s). The model is not changed.
+- **Repeat.** A repeated keydown is consumed without moving, so holding the key does not skip tabs.
+- **Not changed.** Visiting a tab does not change its `agentStatus`. The feature adds no cache or
+  subscription and no timer of its own: the empty-result notice reuses the status line's one-shot
+  info timer.
+
+Verification: `keys.test.ts` and `macos-keys.test.ts` cover the mapping, with `Ctrl+Shift+U`,
+`Ctrl+Alt+Shift+U`, IME composition and plain `Alt+U` returning null. `needs-input.test.ts` covers
+the order, the wrap and the candidate rules. `actions.test.ts` covers the step order, the stop on
+failure, an unknown tab, the empty and only-current cases, and repeated keys in happy-dom. Windows
+and macOS device checks have not been run.

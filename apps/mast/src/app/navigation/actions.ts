@@ -13,7 +13,9 @@ import { isPowerShellMode } from "../../shared/windows-shell";
 import { logSwallowedShortcut } from "../../infrastructure/logging";
 import { adjustFontSize, resetFontSize } from "../../features/terminal/settings";
 import { adjustViewerFontSize, resetViewerFontSize } from "../../features/viewers/viewer-font";
-import type { Command, CommandOutput, StateSnapshot } from "../../shared/types";
+import { findNextNeedsInputTab } from "../../features/notifications/needs-input";
+import type { Command, CommandOutput, Pane, StateSnapshot, TabId, Workspace } from "../../shared/types";
+import type { FocusRequest } from "../../features/workspace/workspace-view";
 
 export interface NavigationContext {
   getSnapshot(): StateSnapshot | null;
@@ -25,6 +27,9 @@ export interface NavigationContext {
   /** 메모장 서랍 토글 — snapshot 이 없어도 키를 소비하고 호출된다.
    *  생략하면 키만 소비하고 동작하지 않는다 (메모장을 배선하지 않은 테스트·부트 경로). */
   toggleNotepad?(): void;
+  /** 상태 줄에 잠깐 보였다 사라지는 안내(`flashInfo`). 모델은 바꾸지 않는다.
+   *  생략하면 안내를 버린다 — 상태 줄이 없는 키 배선 테스트 경로. */
+  showNotice?(text: string): void;
 }
 
 // 가로채기 목록의 키는 대상이 없어도 소비한다. capture로 xterm보다 먼저 처리한다.
@@ -48,8 +53,9 @@ export function installNavKeys(context: NavigationContext, mac = IS_MAC): void {
       if (action.type === "newTab" && action.kind === "folderBrowser" && isPowerShellMode()) return;
       ev.preventDefault();
       ev.stopPropagation();
-      // 반복 keydown 은 토글 키로 소비만 한다 — 서랍이 열렸다 닫히는 흔들림을 막는다.
-      if (action.type === "toggleNotepad" && ev.repeat) return;
+      // 반복 keydown 은 토글 키·대기 탭 이동에서 소비만 한다.
+      // 서랍의 열림·닫힘 흔들림과 탭 건너뛰기를 막기 위해서다.
+      if ((action.type === "toggleNotepad" || action.type === "nextNeedsInputTab") && ev.repeat) return;
       runNavAction(context, action);
     },
     { capture: true },
@@ -90,6 +96,12 @@ export function runNavAction(context: NavigationContext, action: KeyAction): voi
   }
   const snapshot = context.getSnapshot();
   if (snapshot === null) return;
+  if (action.type === "nextNeedsInputTab") {
+    const target = findNextNeedsInputTab(snapshot);
+    if (target === null) context.showNotice?.("No tabs need input");
+    else void revealTab(context, target);
+    return;
+  }
   if (action.type === "switchWorkspace") {
     const target = workspaceAtOrdinal(
       snapshot.state.workspaces.map((w) => w.id),
@@ -155,4 +167,52 @@ export function runNavAction(context: NavigationContext, action: KeyAction): voi
   );
   if (target === null) return;
   void context.dispatchUI({ type: "activateTab", tab: target });
+}
+
+/** 탭을 연다 — 탭 ID 하나로 부른다 (대기 탭 이동과 토스트 클릭이 같은 함수를 쓴다).
+ *  최신 스냅샷에서 그 탭의 워크스페이스·pane 을 찾고, 없으면 아무 일도 하지 않는다.
+ *  이미 만족한 단계는 건너뛰고, 나머지를 `activateTab` → `focusPane` → `switchWorkspace` 순서로 보낸다.
+ *  전환을 마지막에 보내는 이유: 코어의 activateTab·focusPane 은 비활성 워크스페이스에도 적용되므로 목적지를 한 번만 그린다.
+ *  한 단계가 null(실패·취소)이면 뒤 단계는 보내지 않는다. */
+export async function revealTab(
+  context: Pick<NavigationContext, "getSnapshot" | "dispatchUI">,
+  tab: TabId,
+): Promise<void> {
+  const snapshot = context.getSnapshot();
+  if (snapshot === null) return;
+  const found = locateTab(snapshot, tab);
+  if (found === null) return;
+  const { ws, pane } = found;
+  const steps: Command[] = [];
+  if (pane.activeTab !== tab) steps.push({ type: "activateTab", tab });
+  if (ws.activePane !== pane.id) steps.push({ type: "focusPane", pane: pane.id });
+  if (ws.id !== snapshot.state.activeWorkspace) steps.push({ type: "switchWorkspace", workspace: ws.id });
+  for (const step of steps) {
+    if ((await context.dispatchUI(step)) === null) return;
+  }
+}
+
+/** 토스트 클릭 — 탭을 열고 그 탭에 입력 포커스를 준다. 탭이 최신 스냅샷에 없으면 아무 일도 하지 않는다.
+ *  포커스 보호 중인 입력(`data-keep-focus`)에 커서가 있으면 먼저 놓는다. 그대로 두면 포커스 요청이 버려진다.
+ *  명령이 하나도 나가지 않으면 완료 뒤 포커스 보상도 없으므로, 포커스 요청은 항상 여기서 보낸다. */
+export async function handleNotificationClick(
+  context: NavigationContext,
+  tab: TabId,
+  requestFocus: (req: FocusRequest) => void,
+): Promise<void> {
+  const snapshot = context.getSnapshot();
+  if (snapshot === null || locateTab(snapshot, tab) === null) return;
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement && focused.dataset.keepFocus !== undefined) focused.blur();
+  await revealTab(context, tab);
+  requestFocus({ kind: "tab", tab });
+}
+
+function locateTab(snapshot: StateSnapshot, tab: TabId): { ws: Workspace; pane: Pane } | null {
+  for (const ws of snapshot.state.workspaces) {
+    for (const pane of Object.values(ws.panes)) {
+      if (pane.tabs.some((t) => t.id === tab)) return { ws, pane };
+    }
+  }
+  return null;
 }

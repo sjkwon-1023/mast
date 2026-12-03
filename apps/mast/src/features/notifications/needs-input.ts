@@ -3,7 +3,7 @@
 // 보이지 않는 것만)를, needsInputToasts 가 토스트 문구를 정한다. DOM·IPC 배선은
 // app/main.ts 몫이다.
 
-import type { AgentStatus, Tab, TabId, WorkspaceId } from "../../shared/types";
+import type { AgentStatus, StateSnapshot, Tab, TabId, WorkspaceId } from "../../shared/types";
 
 /** 판정이 읽는 스냅샷 필드만 요구한다 (Workspace 전체를 요구하지 않아 테스트가 가볍다). */
 export type OnsetTab = Pick<Tab, "id" | "title" | "agentStatus" | "lastAgentMessage">;
@@ -102,6 +102,8 @@ export interface NeedsInputToast {
   /** `toast.log` 에 제목 대신 남는다. 탭 제목은 OSC 0/2 로 들어온 작업 주제·경로라,
    *  본문을 남기지 않는다는 그 로그의 설계를 지키려면 제목도 빠져야 한다. */
   logLabel: string;
+  /** 토스트를 누르면 열 탭이다. 프런트 클릭 경로가 이 ID 로 `handleNotificationClick` 을 불러 탭을 연다. */
+  tabId: TabId;
 }
 
 const TOAST_FALLBACK_BODY = "agent needs your input";
@@ -127,7 +129,35 @@ export function needsInputToasts(
       title: `mast — ${ws.name} · ${tab.title}`,
       body: toastBody(tab.lastAgentMessage),
       logLabel: `${ws.name} #${tab.id}`,
+      tabId: tab.id,
     });
   }
   return toasts;
+}
+
+/** 대기 탭: 터미널이 running 이고 agentStatus 가 needsInput 인 탭. unread 여부와 무관하다. */
+function isWaitingTab(tab: Tab): boolean {
+  return tab.kind.type === "terminal" && tab.kind.status.type === "running" && tab.agentStatus === "needsInput";
+}
+
+/** 다음 대기 탭 (순수) — `Alt+Shift+U` 가 연다.
+ *
+ *  순서는 워크스페이스 배열 순, 워크스페이스 안은 pane ID 오름차순, pane 안은 탭 순서다.
+ *  현재 위치(활성 워크스페이스의 활성 pane 의 활성 탭) **다음**부터 원형으로 찾으므로 마지막
+ *  후보 뒤에는 처음으로 돌아간다. 현재 탭이 대기 탭이 아니어도 그 위치가 기준이다.
+ *  활성 pane 에 활성 탭이 없으면 전체 순서의 처음부터 찾는다.
+ *  현재 탭이 유일한 후보면 현재 탭을 돌려준다 — 호출자는 이동하지 않는다. 후보가 없으면 null.
+ *
+ *  pane ID 순서는 JS 객체의 정수형 키가 오름차순으로 순회된다는 명세에 기댄다. */
+export function findNextNeedsInputTab(snapshot: StateSnapshot): TabId | null {
+  const { workspaces, activeWorkspace } = snapshot.state;
+  const active = workspaces.find((w) => w.id === activeWorkspace);
+  const currentTab = active?.panes[String(active.activePane)]?.activeTab ?? null;
+  const order = workspaces.flatMap((ws) => Object.values(ws.panes).flatMap((pane) => pane.tabs));
+  const start = currentTab === null ? 0 : order.findIndex((t) => t.id === currentTab) + 1;
+  for (let step = 0; step < order.length; step += 1) {
+    const tab = order[(start + step) % order.length];
+    if (isWaitingTab(tab)) return tab.id;
+  }
+  return null;
 }

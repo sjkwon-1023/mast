@@ -4,7 +4,8 @@ import type { MarkdownDraftReporter } from "../features/viewers/markdown/drafts"
 import { createNotepadLifecycle } from "./lifecycle";
 import type { NotepadLifecycle } from "./lifecycle";
 import type { NotepadHost } from "../features/notepad/view";
-import { installNavKeys } from "./navigation/actions";
+import { handleNotificationClick, installNavKeys } from "./navigation/actions";
+import type { NavigationContext } from "./navigation/actions";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -21,6 +22,7 @@ import {
   getWslStatus,
   notesWorkspaceHasContent,
   notifyToast,
+  onToastActivated,
   onUpdateChecked,
   onWslStatusChanged,
   openSettingsFile,
@@ -273,15 +275,7 @@ class App {
       console.error("get_reset_enabled failed", err);
       this.showError(formatCommandError(err));
     }
-    this.installWindowFocus();
-    if (IS_MAC) this.installFileDrop();
-    await closeGuard;
-
-    initWindowVisibility().catch((err: unknown) => {
-      console.error("window visibility listen failed", err);
-    });
-    this.initWslNotice();
-    installNavKeys({
+    const navigation: NavigationContext = {
       getSnapshot: () => this.store.snapshot,
       paneRects: () => this.wsView.paneRects(),
       dispatchUI: (command) => this.dispatchUI(command),
@@ -289,7 +283,18 @@ class App {
       renameWorkspace: () => this.sidebar.beginRename(),
       closeWorkspace: () => void this.sidebar.closeActive(),
       toggleNotepad: () => this.toggleNotepad(),
+      showNotice: (text) => this.flashInfo(text),
+    };
+    this.installWindowFocus();
+    this.installToastActivation(navigation);
+    if (IS_MAC) this.installFileDrop();
+    await closeGuard;
+
+    initWindowVisibility().catch((err: unknown) => {
+      console.error("window visibility listen failed", err);
     });
+    this.initWslNotice();
+    installNavKeys(navigation);
 
     try {
       const settings = await getUiSettings();
@@ -377,6 +382,15 @@ class App {
     } catch (err) {
       console.error("remote_status failed", err);
     }
+  }
+
+  // 토스트를 누르면 Rust 가 창을 앞으로 가져온 뒤 탭 ID 를 보낸다. 옮기고 포커스를 주는 일은 `handleNotificationClick` 이다.
+  private installToastActivation(navigation: NavigationContext): void {
+    onToastActivated((tab) => {
+      void handleNotificationClick(navigation, tab, (req) => this.wsView.requestFocus(req));
+    }).catch((err: unknown) => {
+      console.error("toast activation listen failed", err);
+    });
   }
 
   private installWindowFocus(): void {
@@ -620,7 +634,7 @@ class App {
       this.windowFocused,
     );
     for (const toast of needsInputToasts(targets, snapshot.state.workspaces)) {
-      notifyToast(toast.title, toast.body, toast.logLabel).catch((err) => {
+      notifyToast(toast.title, toast.body, toast.logLabel, toast.tabId).catch((err) => {
         console.debug("[mast] needsInput toast failed", err);
       });
     }

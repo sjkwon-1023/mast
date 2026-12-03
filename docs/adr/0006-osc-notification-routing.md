@@ -114,3 +114,47 @@ loud.
   `Drop` join being unreachable behind the managed-state `Arc` cycle (same nature as the
   Saver), and `apply_osc`'s "nothing changed" path being narrow because activity stamping
   usually changes something.
+
+## Amendment (2026-12-02) — a toast click opens its tab
+
+**Decision.** On Windows, a click on a needsInput toast does two things in Rust and one in the
+WebView. Rust brings the main window forward (`show`, `unminimize`, `set_focus`, on the main
+thread), gives keyboard focus to the main UI webview, and emits `toast-activated` with the tab's
+stable ID. The WebView then calls `handleNotificationClick`. It reads the tab's current workspace
+and pane from the latest snapshot, moves there with `revealTab` (the same function the waiting-tab
+key uses, ADR-0007), and requests input focus for the tab. The ID is the only value the callback
+reads from the toast. The title and body are neither used as input nor logged.
+
+**Window lookup.** The window is found with `get_window("main")`. `get_webview_window("main")`
+returns `None` while a built-in browser tab's child webview is attached to the main window, so that
+lookup would silently skip the raise.
+
+**Focus rules.** A click gives the target tab input focus even when the tab is already visible, and
+even when a focus-protected input (`data-keep-focus`: the notepad textarea, a sidebar card name
+edit) holds the caret. That input is blurred first, because `workspace-view` drops a focus request
+while such an input is focused. A tab missing from the latest snapshot causes no action at all. A
+visible tab sends no model command, so the focus request is what focuses it.
+
+**Why the move is in the frontend.** A model command dispatched from Rust would skip the focus
+compensation in `app/main.ts`, which runs only for commands sent through the UI dispatch path.
+With one implementation the toast and the key reach the same focus result. Rust takes no
+Dispatcher lock and dispatches no model command.
+
+**Scope.** Clicks on toasts raised by the running process only. Toasts left in the notification
+centre after a restart, cold activation, and toast buttons are not handled. macOS (`osascript`) and
+the other unix builds have no click handling and are unchanged.
+
+**Limits.**
+
+- A click that lands during a WebView reload can be lost. Rust does not queue the event.
+- The crate does not say which thread WinRT calls the activation handler on, so the window work
+  is marshalled to the main thread regardless.
+- Whether a toast moved to the notification centre and clicked there reaches the handler is not
+  verified. `docs/WINDOWS-BUILD.md` §10 holds that item as pending.
+- The handler's lifetime is WinRT's, through the toast object. No list of handlers is kept in mast,
+  so the number held is bounded by the toasts the notification centre keeps.
+
+**Verification.** The Windows target compiles and passes clippy with `-D warnings`, and the
+`commands::tests` run passes on that target. No automated test runs through the WinRT callback. The
+click path is checked only by the device run pending in `docs/WINDOWS-BUILD.md` §10 "Unreleased —
+notification navigation field verification".

@@ -130,6 +130,7 @@ the line above, because a zip downloaded in a browser is blocked by Gatekeeper. 
   tabs, and background tabs keep running.
 - **Agent status and notifications** — running / needs input / done per tab, the agent's last
   message on the workspace card, and a Windows notification when a tab starts waiting.
+  Clicking that notification while mast is running opens its tab.
   Antigravity CLI reports running and done only.
 - **Viewers** — a folder browser, text and Markdown viewers for your WSL files, and a read-only
   **Changes** view of your Git working tree and staged changes (needs Git in WSL). Ctrl+click
@@ -173,6 +174,7 @@ App shortcuts use `Ctrl+Shift` or `Alt+Shift`; every other key goes to the termi
 | `Ctrl+Shift+[` / `]` or `Alt+Shift+[` / `]` | Previous / next workspace |
 | `Alt+Shift+↑ ↓ ← →` | Move to the neighboring pane |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab in the pane |
+| `Alt+Shift+U` (macOS `⌘⇧U`) | Next tab waiting for your input (`Ctrl+Shift+U` goes to the terminal) |
 | `Ctrl+Shift+T` / `Alt+Shift+T` | New terminal tab |
 | `Ctrl+Shift+B` / `Alt+Shift+B` | New folder browser tab |
 | `Ctrl+Shift+W` / `Alt+Shift+W` | Close the tab |
