@@ -656,3 +656,19 @@ fn no_response_body_contains_the_token() {
         }
     }
 }
+
+#[test]
+fn dropped_connections_without_a_request_do_not_stop_the_listener() {
+    let h = harness();
+    for _ in 0..16 {
+        drop(connect(h.addr()));
+    }
+    let reply = get(h.addr(), "/api/state", Some(TOKEN));
+    assert_eq!(reply.status, 200);
+    let log = h.log_lines();
+    assert!(
+        log.iter()
+            .all(|line| !line.starts_with("remote: accept loop stopped:")),
+        "unexpected listener stop: {log:?}"
+    );
+}
