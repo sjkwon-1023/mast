@@ -41,6 +41,12 @@ export function clearToken(): void {
   }
 }
 
+/** 요청 하나(연결·헤더·본문 읽기 전체)의 상한.
+ *  타임아웃 없이 반열림 TCP 에 매달리면 `PollSchedule.inFlight` 와 `InputQueue` 가
+ *  브라우저 기본 타임아웃(수 분)까지 잠겨 잠금화면 복귀·Tailscale 경로 전환 뒤에
+ *  재시도도 새로고침 버튼(`↻`)도 멈춘다. */
+export const REQUEST_TIMEOUT_MS = 10_000;
+
 /** 폴링 스케줄이 401·429 를 이 값으로 읽는다 — 판정은 공유 `RemoteError` 로 통일했다. */
 export class HttpError extends RemoteError {
   constructor(status: number, message: string) {
@@ -49,22 +55,60 @@ export class HttpError extends RemoteError {
   }
 }
 
-async function request(path: string, init: RequestInit = {}): Promise<Response> {
+/** 요청이 [`REQUEST_TIMEOUT_MS`] 안에 끝나지 않아 중단됐다. `RemoteError` 가 아니므로
+ *  호출측(목록·탭)은 일반 네트워크 오류로 다루어 다음 폴에서 자동 재시도한다. */
+export class RequestTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`request timed out after ${timeoutMs} ms`);
+    this.name = "RequestTimeoutError";
+  }
+}
+
+async function withRequest<T>(
+  path: string,
+  init: RequestInit,
+  read: (response: Response) => Promise<T>,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+): Promise<T> {
   const token = loadToken();
   if (token === null) throw new HttpError(401, "not paired");
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${token}`);
-  const response = await fetch(path, { ...init, headers, cache: "no-store" });
-  // 401 은 이 토큰이 더는 유효하지 않다는 뜻이다(재발급·다른 PC). 남겨 두면 다음 방문도
-  // 같은 401 로 끝나므로 지운다 — 그러면 다음 방문은 페어링 안내부터 시작한다.
-  if (response.status === 401) clearToken();
-  if (!response.ok) throw new HttpError(response.status, `${init.method ?? "GET"} ${path}`);
-  return response;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new RequestTimeoutError(timeoutMs));
+    }, timeoutMs);
+  });
+  const work = (async (): Promise<T> => {
+    const response = await fetch(path, {
+      ...init,
+      headers,
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted) throw new RequestTimeoutError(timeoutMs);
+    // 401 은 이 토큰이 더는 유효하지 않다는 뜻이다(재발급·다른 PC). 남겨 두면 다음 방문도
+    // 같은 401 로 끝나므로 지운다 — 그러면 다음 방문은 페어링 안내부터 시작한다.
+    if (response.status === 401) clearToken();
+    if (!response.ok) throw new HttpError(response.status, `${init.method ?? "GET"} ${path}`);
+    return await read(response);
+  })();
+  // timeout 이 먼저 이겨도 뒤늦게 거절되는 fetch/본문 읽기가 unhandled rejection 으로 새지 않게 한다.
+  work.catch(() => undefined);
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
 }
 
 export async function fetchState(): Promise<StateSnapshot> {
-  const response = await request("/api/state");
-  return (await response.json()) as StateSnapshot;
+  return await withRequest("/api/state", {}, async (response) => {
+    return (await response.json()) as StateSnapshot;
+  });
 }
 
 /** `query` 가 null 이면 `since` 없이 = reset 스냅샷을 요청한다.
@@ -74,19 +118,24 @@ export async function fetchState(): Promise<StateSnapshot> {
  *  없다. `encodeURIComponent` 를 씌우면 `%3A` 가 그대로 비교돼 항상 불일치한다. */
 export async function fetchScreen(tab: TabId, query: ScreenQuery | null): Promise<ScreenReply> {
   const suffix = query === null ? "" : `?since=${query.since}&session=${query.session}`;
-  const response = await request(`/api/tabs/${tab}/screen${suffix}`);
-  const meta = parseScreenMeta((name) => response.headers.get(name));
-  if (meta === null) throw new Error("screen reply has malformed headers");
-  const body = await response.arrayBuffer();
-  return { meta, bytes: new Uint8Array(body) };
+  return await withRequest(`/api/tabs/${tab}/screen${suffix}`, {}, async (response) => {
+    const meta = parseScreenMeta((name) => response.headers.get(name));
+    if (meta === null) throw new Error("screen reply has malformed headers");
+    const body = await response.arrayBuffer();
+    return { meta, bytes: new Uint8Array(body) };
+  });
 }
 
 export async function postInput(tab: TabId, session: string, data: string): Promise<void> {
-  await request(`/api/tabs/${tab}/input?session=${session}`, {
-    method: "POST",
-    headers: { "Content-Type": "text/plain" },
-    body: data,
-  });
+  await withRequest(
+    `/api/tabs/${tab}/input?session=${session}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: data,
+    },
+    async () => undefined,
+  );
 }
 
 /** `POST /resize` 의 성공 응답 — 서버가 실제로 적용한 크기와 소유자다. 폰이 보낸
@@ -115,13 +164,18 @@ export async function postResize(
     mode === "mobile"
       ? `mode=mobile&cols=${size?.cols ?? ""}&rows=${size?.rows ?? ""}`
       : "mode=desktop";
-  const response = await request(`/api/tabs/${tab}/resize?session=${session}&${query}`, {
-    method: "POST",
-    keepalive: options.keepalive ?? false,
-  });
-  const owner = parseSizeOwner(response.headers.get("X-Mast-Size-Owner"));
-  if (owner === null) throw new Error("resize reply has malformed headers");
-  return { owner };
+  return await withRequest(
+    `/api/tabs/${tab}/resize?session=${session}&${query}`,
+    {
+      method: "POST",
+      keepalive: options.keepalive ?? false,
+    },
+    async (response) => {
+      const owner = parseSizeOwner(response.headers.get("X-Mast-Size-Owner"));
+      if (owner === null) throw new Error("resize reply has malformed headers");
+      return { owner };
+    },
+  );
 }
 /** 공유 UI(`app.ts`·`tab-view.ts`)에 넣는 Local HTTP 구현. */
 export const httpTransport: RemoteTransport = {

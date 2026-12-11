@@ -40,6 +40,14 @@ const DRAIN_READ_TIMEOUT: Duration = Duration::from_millis(200);
 /// **read 한 번**의 상한이라 그것만으로는 9초마다 1바이트씩 흘리는 클라이언트(slowloris)가
 /// 슬롯을 무한정 붙잡는다 — 그래서 요청 단위의 마감이 따로 있다.
 const CONN_DEADLINE: Duration = Duration::from_secs(15);
+/// 리소스 부족·네트워크 일시 장애(EMFILE·WSAENETDOWN 등)로 `accept()` 가 실패할 때의
+/// 백오프 하한·상한. 즉시 재시도하면 CPU 를 태우고, 즉시 종료하면 잠깐의 네트워크 흔들림에
+/// 리스너가 영구히 닫힌다.
+const ACCEPT_BACKOFF_INITIAL: Duration = Duration::from_millis(50);
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
+/// 연결 단위 일시 `accept()` 오류(WSAECONNRESET·ECONNABORTED 등) 로그의 최소 간격 —
+/// 진단 단서는 남기되 연속 RST 로 로그가 불어나지 않게 제한한다.
+const TRANSIENT_ACCEPT_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 /// 매 read 전에 마감까지 남은 시간을 소켓 타임아웃으로 다시 거는 리더. 마감이 지났으면
 /// 읽지 않고 `TimedOut` 으로 끝낸다 — 헤드·본문 읽기가 이 리더를 지나므로 요청 하나의
@@ -207,13 +215,130 @@ impl ServerCtx {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcceptErrorAction {
+    /// 시그널 인터럽트 — 로그 없이 즉시 재시도한다.
+    RetrySilent,
+    /// 연결 단위 일시 오류(accept 전 피어 RST·abort 등) — 리스너는 살아 있으므로
+    /// 즉시 재시도하되, 진단용 로그는 간격을 두고 남긴다.
+    RetryTransient,
+    /// 리소스 부족·네트워크 일시 장애 — 짧은 백오프 뒤 재시도한다.
+    Backoff,
+    /// 리스너 소켓 자체가 무효화됐다 — 로그를 남기고 루프를 종료한다.
+    Fatal,
+}
+
+fn classify_accept_error(err: &std::io::Error) -> AcceptErrorAction {
+    use std::io::ErrorKind;
+
+    match err.kind() {
+        ErrorKind::Interrupted => AcceptErrorAction::RetrySilent,
+        ErrorKind::ConnectionAborted
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionRefused
+        | ErrorKind::TimedOut => AcceptErrorAction::RetryTransient,
+        ErrorKind::InvalidInput | ErrorKind::Unsupported => AcceptErrorAction::Fatal,
+        _ if is_fatal_raw_os_error(err.raw_os_error()) => AcceptErrorAction::Fatal,
+        _ => AcceptErrorAction::Backoff,
+    }
+}
+
+/// `ErrorKind` 로 좁혀지지 않는 리스너 소켓 무효화 코드만 종료 대상으로 분류한다.
+fn is_fatal_raw_os_error(code: Option<i32>) -> bool {
+    let Some(code) = code else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        // WSAEBADF, WSAEFAULT, WSAEINVAL, WSAENOTSOCK, WSAEOPNOTSUPP, WSANOTINITIALISED
+        matches!(code, 10009 | 10014 | 10022 | 10038 | 10045 | 10093)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // EBADF, EFAULT, EINVAL, ENOTSOCK, EOPNOTSUPP
+        matches!(code, 9 | 14 | 22 | 88 | 95)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // EBADF, EFAULT, EINVAL, ENOTSOCK, EOPNOTSUPP
+        matches!(code, 9 | 14 | 22 | 38 | 45)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = code;
+        false
+    }
+}
+
 fn accept_loop(listener: TcpListener, ctx: Arc<ServerCtx>, shutdown: Arc<AtomicBool>) {
+    accept_loop_with(
+        || listener.accept(),
+        ctx,
+        shutdown,
+        thread::sleep,
+        Instant::now,
+    );
+}
+
+fn accept_loop_with<A, S, N>(
+    mut accept: A,
+    ctx: Arc<ServerCtx>,
+    shutdown: Arc<AtomicBool>,
+    mut sleep: S,
+    mut now: N,
+) where
+    A: FnMut() -> std::io::Result<(TcpStream, SocketAddr)>,
+    S: FnMut(Duration),
+    N: FnMut() -> Instant,
+{
+    let mut backoff = ACCEPT_BACKOFF_INITIAL;
+    let mut backoff_logged = false;
+    let mut last_transient_log: Option<Instant> = None;
+
     loop {
-        let stream = match listener.accept() {
-            Ok((stream, _)) => stream,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            // 리스너가 죽은 뒤에도 도는 루프는 CPU 만 태운다.
-            Err(_) => return,
+        let stream = match accept() {
+            Ok((stream, _)) => {
+                backoff = ACCEPT_BACKOFF_INITIAL;
+                backoff_logged = false;
+                stream
+            }
+            Err(err) => {
+                if shutdown.load(Ordering::SeqCst) {
+                    return;
+                }
+                match classify_accept_error(&err) {
+                    AcceptErrorAction::RetrySilent => continue,
+                    AcceptErrorAction::RetryTransient => {
+                        let at = now();
+                        if last_transient_log.is_none_or(|prev| {
+                            at.saturating_duration_since(prev) >= TRANSIENT_ACCEPT_LOG_INTERVAL
+                        }) {
+                            log_line(
+                                &ctx.log,
+                                format!("remote: transient accept error (continuing): {err}"),
+                            );
+                            last_transient_log = Some(at);
+                        }
+                        continue;
+                    }
+                    AcceptErrorAction::Backoff => {
+                        if !backoff_logged {
+                            log_line(&ctx.log, format!("remote: accept error (retrying): {err}"));
+                            backoff_logged = true;
+                        }
+                        sleep(backoff);
+                        backoff = (backoff * 2).min(ACCEPT_BACKOFF_MAX);
+                        if shutdown.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        continue;
+                    }
+                    AcceptErrorAction::Fatal => {
+                        log_line(&ctx.log, format!("remote: accept loop stopped: {err}"));
+                        return;
+                    }
+                }
+            }
         };
         if shutdown.load(Ordering::SeqCst) {
             return;
@@ -647,5 +772,291 @@ fn drain(stream: &mut TcpStream) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::io::ErrorKind;
+
+    use mast_core::command::{SessionHost, ShellSpawnReq};
+    use mast_core::session::SessionId;
+
+    const TEST_TOKEN: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG";
+
+    struct NoSessions;
+
+    impl SessionHost for NoSessions {
+        fn spawn_shell(&self, _req: ShellSpawnReq) -> anyhow::Result<SessionId> {
+            anyhow::bail!("no sessions in accept loop unit tests")
+        }
+
+        fn kill(&self, _id: SessionId) {}
+    }
+
+    fn test_ctx() -> (Arc<ServerCtx>, Arc<Mutex<Vec<String>>>) {
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let log_sink = Arc::clone(&logs);
+        let ctx = Arc::new(ServerCtx {
+            token: TEST_TOKEN.to_string(),
+            epoch: 1,
+            mobile_lease: MOBILE_SIZE_LEASE,
+            dispatcher: Arc::new(Mutex::new(Dispatcher::new(Box::new(NoSessions)))),
+            sessions: Arc::new(SessionManager::new()),
+            assets: Arc::new(|_| None),
+            log: Arc::new(move |line: String| log_sink.lock().unwrap().push(line)),
+            rate: Mutex::new(RateLimiter::new(DEFAULT_CAP)),
+            conns: AtomicUsize::new(0),
+        });
+        (ctx, logs)
+    }
+
+    /// 루프백 TCP 쌍(클라이언트, 서버)을 만든다. 실제 `handle()` 이 응답을 쓸 수 있다.
+    fn loopback_pair() -> (TcpStream, (TcpStream, SocketAddr)) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let accepted = listener.accept().unwrap();
+        (client, accepted)
+    }
+
+    #[test]
+    fn classifies_accept_errors_by_recovery_action() {
+        assert_eq!(
+            classify_accept_error(&std::io::Error::from(ErrorKind::Interrupted)),
+            AcceptErrorAction::RetrySilent
+        );
+        for kind in [
+            ErrorKind::ConnectionAborted,
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::TimedOut,
+        ] {
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from(kind)),
+                AcceptErrorAction::RetryTransient,
+                "{kind:?}"
+            );
+        }
+        for kind in [
+            ErrorKind::WouldBlock,
+            ErrorKind::OutOfMemory,
+            ErrorKind::Other,
+        ] {
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from(kind)),
+                AcceptErrorAction::Backoff,
+                "{kind:?}"
+            );
+        }
+        for kind in [ErrorKind::InvalidInput, ErrorKind::Unsupported] {
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from(kind)),
+                AcceptErrorAction::Fatal,
+                "{kind:?}"
+            );
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            // EBADF(9), ENOTSOCK(88) 는 Fatal; EMFILE(24), ENETDOWN(100) 은 Backoff.
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from_raw_os_error(9)),
+                AcceptErrorAction::Fatal
+            );
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from_raw_os_error(88)),
+                AcceptErrorAction::Fatal
+            );
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from_raw_os_error(24)),
+                AcceptErrorAction::Backoff
+            );
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from_raw_os_error(100)),
+                AcceptErrorAction::Backoff
+            );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from_raw_os_error(9)),
+                AcceptErrorAction::Fatal
+            );
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from_raw_os_error(38)),
+                AcceptErrorAction::Fatal
+            );
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from_raw_os_error(24)),
+                AcceptErrorAction::Backoff
+            );
+        }
+        #[cfg(windows)]
+        {
+            // WSAECONNRESET(10054) 은 RetryTransient, WSAENETDOWN(10050)·WSAEMFILE(10024) 은 Backoff,
+            // WSAEBADF(10009)·WSAENOTSOCK(10038)·WSANOTINITIALISED(10093) 은 Fatal.
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from_raw_os_error(10054)),
+                AcceptErrorAction::RetryTransient
+            );
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from_raw_os_error(10050)),
+                AcceptErrorAction::Backoff
+            );
+            assert_eq!(
+                classify_accept_error(&std::io::Error::from_raw_os_error(10024)),
+                AcceptErrorAction::Backoff
+            );
+            for fatal in [10009, 10038, 10093] {
+                assert_eq!(
+                    classify_accept_error(&std::io::Error::from_raw_os_error(fatal)),
+                    AcceptErrorAction::Fatal,
+                    "winsock {fatal}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn accept_loop_survives_transient_errors_and_throttles_logs() {
+        let (ctx, logs) = test_ctx();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (mut client, accepted) = loopback_pair();
+        client
+            .write_all(
+                format!(
+                    "GET /api/state HTTP/1.1\r\nHost: mast\r\nAuthorization: Bearer {TEST_TOKEN}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+
+        let base = Instant::now();
+        let mut clock = VecDeque::from([
+            base,
+            base + Duration::from_secs(1),
+            base + Duration::from_secs(59),
+            base + TRANSIENT_ACCEPT_LOG_INTERVAL,
+        ]);
+        let mut events: VecDeque<std::io::Result<(TcpStream, SocketAddr)>> = VecDeque::from([
+            Err(std::io::Error::from(ErrorKind::Interrupted)),
+            Err(std::io::Error::from(ErrorKind::ConnectionReset)),
+            Err(std::io::Error::from(ErrorKind::ConnectionAborted)),
+            Err(std::io::Error::from(ErrorKind::ConnectionReset)),
+            Err(std::io::Error::from(ErrorKind::ConnectionAborted)),
+            Ok(accepted),
+        ]);
+        let mut sleeps = Vec::new();
+        let stop_flag = Arc::clone(&shutdown);
+
+        accept_loop_with(
+            || match events.pop_front() {
+                Some(item) => item,
+                None => {
+                    stop_flag.store(true, Ordering::SeqCst);
+                    Err(std::io::Error::from(ErrorKind::Interrupted))
+                }
+            },
+            ctx,
+            shutdown,
+            |d| sleeps.push(d),
+            || clock.pop_front().unwrap_or(base + Duration::from_secs(120)),
+        );
+
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200 OK\r\n"), "reply: {reply:?}");
+        assert!(sleeps.is_empty(), "연결 단위 일시 오류에는 백오프하지 않는다");
+        let lines = logs.lock().unwrap().clone();
+        assert_eq!(lines.len(), 2, "60초 창 안에서는 1줄만, 창이 지난 뒤 1줄: {lines:?}");
+        assert!(lines
+            .iter()
+            .all(|line| line.starts_with("remote: transient accept error (continuing): ")));
+    }
+
+    #[test]
+    fn accept_loop_backs_off_on_resource_errors_and_resets_after_recovery() {
+        let (ctx, logs) = test_ctx();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (mut client, accepted) = loopback_pair();
+        client
+            .write_all(
+                format!(
+                    "GET /api/state HTTP/1.1\r\nHost: mast\r\nAuthorization: Bearer {TEST_TOKEN}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+
+        let mut events: VecDeque<std::io::Result<(TcpStream, SocketAddr)>> = VecDeque::from([
+            Err(std::io::Error::from(ErrorKind::OutOfMemory)),
+            Err(std::io::Error::from(ErrorKind::WouldBlock)),
+            Err(std::io::Error::from(ErrorKind::OutOfMemory)),
+            Err(std::io::Error::from(ErrorKind::OutOfMemory)),
+            Err(std::io::Error::from(ErrorKind::OutOfMemory)),
+            Err(std::io::Error::from(ErrorKind::OutOfMemory)),
+            Ok(accepted),
+            Err(std::io::Error::from(ErrorKind::OutOfMemory)),
+            Err(std::io::Error::from(ErrorKind::InvalidInput)),
+        ]);
+        let mut sleeps = Vec::new();
+
+        accept_loop_with(
+            || {
+                events
+                    .pop_front()
+                    .unwrap_or_else(|| Err(std::io::Error::from(ErrorKind::InvalidInput)))
+            },
+            ctx,
+            shutdown,
+            |d| sleeps.push(d),
+            Instant::now,
+        );
+
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200 OK\r\n"), "reply: {reply:?}");
+        assert_eq!(
+            sleeps,
+            vec![
+                Duration::from_millis(50),
+                Duration::from_millis(100),
+                Duration::from_millis(200),
+                Duration::from_millis(400),
+                Duration::from_millis(800),
+                Duration::from_secs(1),
+                // 정상 accept 한 번 뒤에는 초기 백오프로 돌아온다.
+                Duration::from_millis(50),
+            ]
+        );
+        let lines = logs.lock().unwrap().clone();
+        assert_eq!(lines.len(), 3, "에피소드당 1줄 + 치명 종료 1줄: {lines:?}");
+        assert!(lines[0].starts_with("remote: accept error (retrying): "));
+        assert!(lines[1].starts_with("remote: accept error (retrying): "));
+        assert!(lines[2].starts_with("remote: accept loop stopped: "));
+    }
+
+    #[test]
+    fn accept_loop_exits_quietly_on_error_after_shutdown() {
+        let (ctx, logs) = test_ctx();
+        let shutdown = Arc::new(AtomicBool::new(true));
+        let mut sleeps = Vec::new();
+
+        accept_loop_with(
+            || Err(std::io::Error::from(ErrorKind::InvalidInput)),
+            ctx,
+            shutdown,
+            |d| sleeps.push(d),
+            Instant::now,
+        );
+
+        assert!(sleeps.is_empty());
+        assert!(logs.lock().unwrap().is_empty());
     }
 }

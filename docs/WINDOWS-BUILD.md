@@ -3449,8 +3449,10 @@ the QR do not depend on the tab shell.
 5. **LAN QR unchanged.** **Local HTTP** still shows the LAN address. On a Private Wi-Fi both
    pairings work side by side in the same phone browser; on a Public Wi-Fi only the Tailscale one
    connects.
-6. **Tunnel down.** Disconnect Tailscale on the phone while the page is open. The page reports a
-   connection failure rather than hanging, and recovers after Tailscale reconnects.
+6. **Tunnel down and phone lock.** Disconnect Tailscale on the phone (or lock the phone for several
+   minutes) while the page is open. The page reports a connection failure within ~10 s rather than
+   hanging, and recovers after Tailscale reconnects or the phone unlocks without restarting mast;
+   `mast.log` (when `log` is on) records no `remote: accept loop stopped:` line.
 
 ### Unreleased — notification navigation field verification (ADR-0006 amendment 2026-12-02, ADR-0007)
 

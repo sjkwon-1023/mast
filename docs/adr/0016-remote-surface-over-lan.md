@@ -483,3 +483,38 @@ Verification: `cargo test -p mast-remote tailscale` (range edges, LAN addresses,
 never the LAN pairing command, shows the not-connected reason without a firewall section, and drops
 a late URL after Back). The device checks are WINDOWS-BUILD §10 "Unreleased — Tailscale pairing
 field verification".
+
+## Amendment (2026-12-11) — keep the HTTP listener alive across transient accept errors and bound client requests
+
+Field use over Tailscale (Windows, PowerShell mode, phone locked and reopened later) hit permanent
+disconnects where reloading the phone page did not reconnect. Two faults in the Local HTTP path
+explained permanent listener loss and hung polling:
+
+1. **The accept loop treats transient OS errors as survivable instead of dropping the listener.**
+   `accept_loop` previously continued only on `ErrorKind::Interrupted` and returned silently on
+   every other `TcpListener::accept` error, closing the listening socket until mast was restarted.
+   Because every response sends `Connection: close` and the phone polls every 2 s, mobile suspend,
+   preconnect cancellation, or a Tailscale path blip can surface `WSAECONNRESET` / `ECONNABORTED`
+   or transient resource/network errors (`WSAENETDOWN`, `WSAEMFILE`, `WSAENOBUFS`, `WouldBlock`)
+   from `accept()`.
+   - Per-connection transient errors (`ConnectionAborted`, `ConnectionReset`, `ConnectionRefused`,
+     `TimedOut`) continue immediately and log at most once per 60 s (`remote: transient accept error
+     (continuing): ...`).
+   - Resource and network errors back off exponentially from 50 ms to 1 s, logging once per episode
+     (`remote: accept error (retrying): ...`) and resetting on the next accepted connection.
+   - Only fatal listener invalidation (`InvalidInput`, `Unsupported`, and OS-specific
+     `EBADF`/`EFAULT`/`EINVAL`/`ENOTSOCK`/`EOPNOTSUPP`/`WSANOTINITIALISED`) exits the loop, always
+     logging `remote: accept loop stopped: ...` unless shutdown was requested.
+2. **Every Local HTTP `fetch()` carries a 10 s deadline covering headers and body read.**
+   `apps/mast/src/remote/api.ts` previously awaited `fetch()` and body reads without a timeout, so
+   a half-open TCP connection after phone lock or a Tailscale path change could hold
+   `PollSchedule.inFlight` and `InputQueue` blocked for minutes. Each request now uses an
+   `AbortController` and a 10 s `REQUEST_TIMEOUT_MS` race; timed-out requests abort the underlying
+   fetch, ignore late responses (including a late 401), and reject with `RequestTimeoutError` so
+   the 2 s poll loop recovers automatically once the tunnel returns.
+
+Verification: `cargo test -p mast-remote` (error classification, throttled transient-error survival,
+backoff/reset/fatal logging, shutdown quiet exit, dropped-connection integration) and
+`npx vitest run src/remote/api.test.ts` (hung fetch timeout, stalled body timeout, timer cleanup,
+late 401 suppression, `PollSchedule` recovery). Field checks remain WINDOWS-BUILD §10 "Unreleased —
+Tailscale pairing field verification" item 6.
