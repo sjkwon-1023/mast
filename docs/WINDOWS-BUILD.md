@@ -3675,6 +3675,34 @@ shell of the reading tab and of the target tab, and the `mast read` output as it
     standard input, so record what happened rather than expecting a particular result. Afterwards,
     `mast config get paneRead` must still show the value it had before the test.
 
+### Unreleased — window geometry persistence field verification (ADR-0039, 2026-12-13)
+
+Pending. Nothing below has been run on a device. Record the app build, OS version, monitor layout
+(resolutions and DPI scale factors), and the observed contents of `<app_data_dir>/window.json`.
+
+1. **Resize and move round-trip.** Start mast, resize and move the window to a non-default
+   rectangle, wait > 1 s (or close immediately after resizing), and reopen mast. The window must
+   reopen at the same size and position without flashing at `1150×780` first, and repeating
+   quit/reopen without moving it must not drift by any pixels (including when snapped flush against
+   the left edge on Windows where `outer_position().x` is `-7`/`-8`).
+2. **Maximize and unmaximize.** Resize the window to a distinct normal size (e.g. `1400×900`),
+   maximize it, quit mast, and reopen it. It must reopen maximized, and clicking Restore/Unmaximize
+   must return to the earlier normal size and position (`1400×900`), not the maximized size or
+   `1150×780`.
+3. **Minimize before quit.** With a known normal or maximized size, minimize mast and close it from
+   the taskbar (or Dock/Cmd+Q). Reopening must restore the pre-minimize size and position, never
+   `0×0` or off-screen coordinates.
+4. **Multi-monitor DPI and detached monitor.** On a multi-monitor setup with different scale factors
+   (e.g. 150% + 100% on Windows, or built-in Retina 2x + external 1x on macOS), place mast on the
+   secondary monitor, quit, and reopen — it must return to the same monitor at the same size. Then
+   disconnect the secondary monitor (or edit `window.json` to an off-screen `x`) and reopen — mast
+   must appear centered inside the primary monitor's work area.
+5. **Corrupt file recovery.** Write invalid JSON into `<app_data_dir>/window.json` and start mast.
+   Mast must still show its window at the default `1150×780` size, log the ignored file when
+   runtime logging is enabled, and overwrite `window.json` after the window is resized or closed.
+6. **macOS Dock Quit.** On macOS with no unsaved Markdown edits (`Clean`), resize the window and
+   quit immediately via Dock right-click Quit (not Cmd+Q). Reopening must restore the new size.
+
 ## 11. ARM64 cross-build notes
 
 The dev machine that produced this repo's crates is x86_64; the eventual target device policy

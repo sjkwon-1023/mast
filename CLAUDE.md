@@ -65,6 +65,9 @@ MVP.
   pane read field verification") and its ADR (ADR-0006 and ADR-0007, ADR-0030, ADR-0038 and ADR-0023,
   ADR-0005 addendum). Accepted limits: a light theme can paint dark for a moment before the light
   surface appears; the macOS-side Rust changes of this batch were not compiled on the Windows PC.
+- **Main window geometry persistence** (ADR-0039): implemented (`mast-core::window` +
+  `src-tauri::window_state`, `<app_data_dir>/window.json`), field verification pending on Windows
+  and macOS (WINDOWS-BUILD §10 "Unreleased — window geometry persistence field verification").
 
 #### Terminal panes, tabs and splits
 
