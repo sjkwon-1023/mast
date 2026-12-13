@@ -2,7 +2,7 @@
 //! 로직은 mast-core 와 commands/host/sink/state 모듈에 있다.
 //!
 //! 모듈 지도: `commands`는 IPC, `host`·`sink`·`router`는 세션과 출력·알림 연결,
-//! `state`·`boot`·`reset_supervisor`는 상태 공유와 기동·리셋 수명을 맡는다.
+//! `state`·`boot`·`reset_supervisor`·`window_state`는 상태 공유와 기동·리셋·창 기하 수명을 맡는다.
 //! `remote`는 HTTP 서버 조립, `firewall`·`git`·`update`·`app_identity`·`provision`은
 //! OS와 외부 환경 연동, `audit`·`diagnostics`·`logfile`은 진단을 담당하고,
 //! `wsl_health`는 WSL 준비 상태 진단과 그 프론트 계약을 맡는다.
@@ -54,6 +54,7 @@ mod update;
 // 클릭 없이 돌아온 창의 키 입력 복구 — Tauri 2.12 로 올리면 지운다 (모듈 doc).
 #[cfg(windows)]
 mod window_focus;
+mod window_state;
 mod wsl_health;
 
 use std::collections::HashSet;
@@ -165,6 +166,7 @@ fn main() {
             // 해석 실패는 부팅 불능이므로 setup 에러로 그대로 올린다 (가짜 진행 금지).
             let app_data_dir = app.path().app_data_dir()?;
             let state_path = app_data_dir.join("state.json");
+            let window_state_path = app_data_dir.join("window.json");
             let records = Arc::new(RecordStore::new(app_data_dir.join("records")));
             // 메모는 state.json 과 같은 앱 데이터 디렉터리 아래 `notes/` 에 둔다.
             // 디렉터리는 core 계약대로 첫 저장 때 생기므로 여기서 만들지 않는다.
@@ -324,6 +326,12 @@ fn main() {
             update::init(&handle);
             #[cfg(windows)]
             window_focus::install(&handle);
+            // 메인 창 크기·위치·최대화 복원 후 표시 — manage 를 먼저 해 두어 복원 도중 오는
+            // Resized/Moved 이벤트도 놓치지 않고, 실패해도 show() 는 반드시 호출된다.
+            let window_state = window_state::WindowState::spawn(handle.clone(), window_state_path);
+            app.manage(window_state);
+            app.state::<window_state::WindowState>()
+                .restore_and_show(&handle);
             Ok(())
         })
         // 창 이벤트 두 갈래 — 포커스 전이는 리셋 정책 + 프론트 토스트 억제 신호,
@@ -382,6 +390,27 @@ fn main() {
                     if let Err(err) = window.emit(WINDOW_HIDDEN_EVENT, hidden) {
                         winlog!("window-hidden emit failed (hidden={hidden}): {err}");
                     }
+                }
+                if !hidden && window.label() == "main" {
+                    if let Some(window_state) =
+                        window.app_handle().try_state::<window_state::WindowState>()
+                    {
+                        window_state.schedule_sample();
+                    }
+                }
+            }
+            tauri::WindowEvent::Moved(_) if window.label() == "main" => {
+                if let Some(window_state) =
+                    window.app_handle().try_state::<window_state::WindowState>()
+                {
+                    window_state.schedule_sample();
+                }
+            }
+            tauri::WindowEvent::CloseRequested { .. } if window.label() == "main" => {
+                if let Some(window_state) =
+                    window.app_handle().try_state::<window_state::WindowState>()
+                {
+                    window_state.capture_now(window);
                 }
             }
             _ => {}
@@ -475,6 +504,14 @@ fn main() {
                 // 상한이 아니다. 페어링이 없으면 no-op 이라 아래 flush 순서에 영향이 없다.
                 if let Some(managed) = app.try_state::<secure_remote::SecureRemoteManager>() {
                     managed.shutdown();
+                }
+                if let Some(window_state) = app.try_state::<window_state::WindowState>() {
+                    // macOS Dock Quit(Clean draft)처럼 CloseRequested 를 거치지 않은 종료 경로를
+                    // 위해 창이 아직 살아 있으면 한 번 더 읽은 뒤 대기 중인 저장을 flush 한다.
+                    if let Some(window) = app.get_window("main") {
+                        window_state.capture_now(&window);
+                    }
+                    window_state.flush();
                 }
                 // 종료 직전 대기분 flush — debounce 창(≤500ms) 안의 마지막 변이가
                 // 정상 종료에서 유실되지 않게 한다 (크래시 유실은 수용한다).

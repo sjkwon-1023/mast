@@ -14,7 +14,8 @@
       {
         "title": "mast",
         "width": 1150,
-        "height": 780
+        "height": 780,
+        "visible": false
       }
     ],
     "security": {
