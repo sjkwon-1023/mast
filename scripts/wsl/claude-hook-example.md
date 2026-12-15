@@ -27,7 +27,7 @@ with the tool call it guards, happen entirely in the WSL-side scripts this docum
 
 ## Automatic provisioning
 
-**mast auto-provisions this on first run per distro (`~/.mast/.setup-v30`); this
+**mast auto-provisions this on first run per distro (`~/.mast/.setup-v31`); this
 document remains the contract and the manual path.**
 
 On launch the app streams a setup script into `wsl.exe [-d <distro>] -- bash -s` for every
@@ -102,23 +102,29 @@ A full run, in order:
 13. **Antigravity CLI hooks** — when `~/.gemini/antigravity-cli/` exists,
     `mast-hooks-merge.py agy` adds a named hook to `~/.gemini/config/hooks.json`
     ([Antigravity CLI hooks](#antigravity-cli-hooks--geminiconfighooksjson)).
-14. Records what it did in `~/.mast/setup.log`, then writes the marker.
+14. Installs the [OpenCode plugin](#the-opencode-half--global-mastjs-plugin) if the CLI is available.
+15. Records what it did in `~/.mast/setup.log`, then writes the marker.
 
 ### Markers and retries
 
 | Marker | Written when | To run it again |
 |---|---|---|
-| `~/.mast/.setup-v30` | Steps 1–11 succeeded (steps 12 and 13 may have failed) | `rm ~/.mast/.setup-v30` reruns **everything** — which also re-adds a Codex `notify` line, an AGENTS.md block or a Claude Code hook row you deleted by hand |
-| `~/.mast/.setup-v30-codex` | The Codex hooks step finished: merged, nothing to do, skipped because `hooks.json` is not writable or is a dangling link, skipped because `config.toml` holds inline hooks, refused because of the file's content (exit 3), opted out, or skipped for want of Python 3.8 | `rm ~/.mast/.setup-v30-codex` reruns that step alone |
-| `~/.mast/.setup-v30-agy` | The Antigravity CLI hooks step finished the same way (it has no inline-hooks or Python 3.8 case) | `rm ~/.mast/.setup-v30-agy` reruns that step alone |
+| `~/.mast/.setup-v31` | Steps 1–11 succeeded (steps 12 and 13 may have failed) | `rm ~/.mast/.setup-v31` reruns **everything** — which also re-adds a Codex `notify` line, an AGENTS.md block or a Claude Code hook row you deleted by hand |
+| `~/.mast/.setup-v31-codex-notify` | Mast checked an existing `~/.codex/config.toml` for `notify`, including when it kept a custom command | `rm ~/.mast/.setup-v31-codex-notify` retries only the notify step |
+| `~/.mast/.setup-v31-codex` | The Codex hooks step finished: merged, nothing to do, skipped because `hooks.json` is not writable or is a dangling link, skipped because `config.toml` holds inline hooks, refused because of the file's content (exit 3), opted out, or skipped for want of Python 3.8 | `rm ~/.mast/.setup-v31-codex` reruns that step alone |
+| `~/.mast/.setup-v31-agy` | The Antigravity CLI hooks step finished the same way (it has no inline-hooks or Python 3.8 case) | `rm ~/.mast/.setup-v31-agy` reruns that step alone |
+| `~/.mast/.setup-v31-opencode` | Mast detected OpenCode and installed its plugin or preserved an existing file | `rm ~/.mast/.setup-v31-opencode` retries only the plugin step |
 
 With the main marker in place, a launch still runs an agent step whose directory exists and
 whose sub-marker does not — which is how a Codex or Antigravity CLI installed after setup v16
 gets its hooks without waiting for the next version. That run uses the files already in
 `~/.mast/bin` (if one is missing it falls back to a full run), checks for `python3` again and,
-for Codex, resolves the dispatcher interpreter again; it adds no `notify` line, no AGENTS.md
-block and no Claude Code rows. A missing agent directory writes no sub-marker, so installing
-the agent later is noticed.
+for Codex, resolves the dispatcher interpreter again. It leaves AGENTS.md and Claude Code rows alone.
+
+Mast checks for `~/.codex/config.toml` independently of the hooks directory. When the file first
+appears, Mast runs the same `notify` merge as on a full install. Retrying hooks preserves a
+subsequent manual deletion of `notify`. If Python is missing or the late merge fails, Mast retries
+that step on the next launch. Codex resume also requires `jq` on the notify command’s PATH.
 
 When a run fails:
 
@@ -132,8 +138,8 @@ When a run fails:
 - A file that is not writable or is a dangling symlink, and for Codex a `config.toml` with inline
   hooks, is **skipped** with a notice and counts as finished: the sub-marker is written — for
   Claude Code, whose merge is part of steps 1–11, the main marker — so no launch retries it. Once
-  the cause is fixed, `rm ~/.mast/.setup-v30-codex` (or `-agy`; for Claude Code
-  `rm ~/.mast/.setup-v30`) wires the hooks, or add the notice's snippet by hand.
+  the cause is fixed, `rm ~/.mast/.setup-v31-codex` (or `-agy`; for Claude Code
+  `rm ~/.mast/.setup-v31`) wires the hooks, or add the notice's snippet by hand.
 - A Codex or Antigravity CLI hooks file whose **content** the merge cannot handle is refused
   with exit 3: the file is left untouched and the sub-marker **is** written, because a rerun
   would refuse it the same way. The notice names the problem and says to edit the file and
@@ -167,8 +173,8 @@ that setup could not write somewhere — `cannot install …`, `cannot create �
 | When | The notice says |
 |---|---|
 | No `python3` | Install it, or wire the hooks by hand from this document |
-| `python3` older than 3.8 | Install Python 3.8+ and `rm ~/.mast/.setup-v30` (`rm ~/.mast/.setup-v30-codex` when only the Codex step ran) |
-| A Claude Code install older than 2.1.101 or 2.1.118, or one whose version cannot be read | Its path; that only the status hooks were wired; update or remove that copy, then `rm ~/.mast/.setup-v30` |
+| `python3` older than 3.8 | Install Python 3.8+ and `rm ~/.mast/.setup-v31` (`rm ~/.mast/.setup-v31-codex` when only the Codex step ran) |
+| A Claude Code install older than 2.1.101 or 2.1.118, or one whose version cannot be read | Its path; that only the status hooks were wired; update or remove that copy, then `rm ~/.mast/.setup-v31` |
 | A Codex install older than a hook feature mast relies on | Its path, and each missing feature ([version limits](#codex-version-limits)) |
 | Codex hooks were written | How to trust them — the wording follows the Codex version |
 | `config.toml` has inline `[hooks]` tables, `features.hooks = false`, `approvals_reviewer = "auto_review"`, or a stale `[hooks.state]` entry | What mast did not do, and why |
@@ -1264,7 +1270,10 @@ too.
 
 ### The OpenCode half — global `mast.js` plugin
 
-Setup v16 installs one global plugin at `$XDG_CONFIG_HOME/opencode/plugins/mast.js` (or
+Starting with setup v31, Mast checks for OpenCode on subsequent launches until the plugin
+step succeeds. Deleting the plugin after setup leaves it disabled for that setup version.
+
+Mast installs one global plugin at `$XDG_CONFIG_HOME/opencode/plugins/mast.js` (or
 `~/.config/opencode/plugins/mast.js` when `XDG_CONFIG_HOME` is unset). It detects the
 standard curl installation at `~/.opencode/bin/opencode` even when the non-interactive
 setup shell cannot see the installer's interactive PATH export. It does not install a
@@ -1651,8 +1660,8 @@ PROMPT_COMMAND="__mast_osc${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
    therefore has a tty, so it only takes step 1 — its purpose is to see whether the delivery
    path itself is alive.
 2. Read `~/.mast/setup.log`: each merged row (`added`, `wired`, `migrated`, `narrowed`) and
-   every notice is there, and the markers `~/.mast/.setup-v30`, `.setup-v30-codex` and
-   `.setup-v30-agy` show which steps finished.
+   every notice is there, and the markers `~/.mast/.setup-v31`, `.setup-v31-codex`, `.setup-v31-codex-notify`,
+   `.setup-v31-agy` and `.setup-v31-opencode` show which steps finished.
 3. Then run each agent inside a mast terminal and confirm that its hooks update the tab's badge
    and dot, the pane badge, and the sidebar status and preview. The field checklist is
    `docs/WINDOWS-BUILD.md` §10, "v0.3.32 — Agent state signals verification (setup v16)". A

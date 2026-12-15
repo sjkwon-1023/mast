@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { setupVersion } from "./setup-script";
+import { assembleSetupScript, setupVersion } from "./setup-script";
 
 const project = resolve(dirname(new URL(import.meta.url).pathname), "../../..");
 const pluginPath = join(project, "scripts/wsl/mast-opencode-plugin.js");
@@ -15,11 +15,7 @@ const provision = readFileSync(join(project, "apps/mast/src-tauri/src/provision.
 const launch = readFileSync(join(project, "scripts/wsl/launch.sh"), "utf8");
 const version = setupVersion(provision);
 const originalHome = process.env.HOME;
-const setup = provision.split('const SETUP_SCRIPT: &str = r###"')[1]?.split('"###;')[0]
-  ?.replaceAll("@SETUP_VERSION@", String(version))
-  .replaceAll("@CONFIG_HELPER@", "")
-  .replaceAll("@OPENCODE_PLUGIN@", () => readFileSync(pluginPath, "utf8").trimEnd());
-if (!setup) throw new Error("SETUP_SCRIPT missing");
+const setup = assembleSetupScript(provision);
 
 const roots: string[] = [];
 function fixture(): string {
@@ -43,11 +39,11 @@ function runSetup(root: string, source = setup, xdgConfigHome = join(root, "home
   mkdirSync(dirname(binary), { recursive: true });
   writeFileSync(binary, "#!/bin/sh\nexit 0\n");
   chmodSync(binary, 0o700);
-  const start = source.indexOf("# OpenCode 설치기의 PATH 줄이");
-  if (start < 0) throw new Error("OpenCode setup block missing");
-  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: xdgConfigHome, MAST_HOME: join(home, ".mast"), LOG: join(home, ".mast", "setup.log"), MARKER: join(home, ".mast", `.setup-v${version}`) };
+  // Exercise a full install or upgrade on each call, including the real embedded plugin.
+  rmSync(join(home, ".mast", `.setup-v${version}`), { force: true });
+  const env = { HOME: home, XDG_CONFIG_HOME: xdgConfigHome, PATH: "/usr/local/bin:/usr/bin:/bin" };
   const result = spawnSync("bash", ["--noprofile", "--norc", "-s"], {
-    input: `set -u\nlog() { printf '%s\\n' \"$*\" >> \"$LOG\"; }\n${source.slice(start)}`, env, encoding: "utf8", timeout: 5000,
+    input: source, env, encoding: "utf8", timeout: 10_000,
   });
   if (result.error) throw result.error;
   return { ...result, home };
@@ -107,7 +103,7 @@ async function createHook(home: string, sessions: Record<string, { parentID?: st
 describe("OpenCode plugin and setup", () => {
   it("installs once from the curl path and preserves user edits", () => {
     const root = fixture();
-    expect(spawnSync("bash", ["-n", "-c", setup]).status).toBe(0);
+    expect(spawnSync("bash", ["-n"], { input: setup }).status).toBe(0);
     const first = runSetup(root);
     expect(first.status, first.stderr).toBe(0);
     const target = join(first.home, ".config/opencode/plugins/mast.js");

@@ -896,9 +896,9 @@ linuxSuite("provisioning script (setup_script() as streamed into bash -s)", { ti
     expect(rerunLog).toContain(`skill installed: ${skillPath}`);
     const installedSkill = fingerprint(skillPath);
 
-    // Codex 의 notify 줄과 AGENTS.md 블록은 전체 설치에서만 쓴다.
+    // 나중에 설치한 Codex 도 resume 에 필요한 notify 를 받는다. AGENTS.md 는 전체 설치에서만 쓴다.
     if (agent === "codex") {
-      expect(readFileSync(distro.path(".codex", "config.toml"), "utf8")).toBe('model = "gpt-5"\n');
+      expect(readFileSync(distro.path(".codex", "config.toml"), "utf8")).toBe(V13_CODEX_CONFIG);
       expect(existsSync(distro.path(".codex", "AGENTS.md"))).toBe(false);
     }
     expect(distro.calls().filter((call) => call.startsWith("claude "))).toHaveLength(1);
@@ -931,6 +931,68 @@ linuxSuite("provisioning script (setup_script() as streamed into bash -s)", { ti
       ? distro.path(".codex", "skills", "mast", "SKILL.md")
       : distro.path(".gemini", "config", "skills", "mast", "SKILL.md");
     expect(readFileSync(skillPath, "utf8")).toBe(readFileSync(join(WSL_SCRIPTS, "skills", "mast", "SKILL.md"), "utf8"));
+  });
+
+  it("installs a later OpenCode plugin once and leaves completed hooks and manual deletions alone", () => {
+    const distro = new Distro().withCodex();
+    expect(distro.run().status).toBe(0);
+    const plugin = distro.path(".config", "opencode", "plugins", "mast.js");
+    expect(existsSync(plugin)).toBe(false);
+    const hooks = [distro.claudeSettings(), distro.codexHooks()];
+    const kept = hooks.map(fingerprint);
+    distro.withOpencode();
+    expect(distro.run()).toEqual({ status: 0, stdout: "", stderr: [] });
+    expect(readFileSync(plugin)).toEqual(readFileSync(join(WSL_SCRIPTS, "mast-opencode-plugin.js")));
+    expect(hooks.map(fingerprint)).toEqual(kept);
+    rmSync(plugin);
+    expect(distro.run().status).toBe(0);
+    expect(existsSync(plugin)).toBe(false);
+  });
+
+  it("wires notify when config.toml appears after hooks, then respects deletion even on a hook retry", () => {
+    const distro = new Distro().withCodex();
+    const config = distro.path(".codex", "config.toml");
+    rmSync(config);
+    expect(distro.run().status).toBe(0);
+    expect(distro.agentMarker("codex")).toBe(true);
+    expect(existsSync(config)).toBe(false);
+    const hooks = fingerprint(distro.codexHooks());
+    distro.write(config, 'model = "gpt-5"\n');
+    expect(distro.run().status).toBe(0);
+    expect(readFileSync(config, "utf8")).toBe(V13_CODEX_CONFIG);
+    expect(fingerprint(distro.codexHooks())).toEqual(hooks);
+
+    distro.write(config, 'model = "gpt-5"\n');
+    const removed = fingerprint(config);
+    rmSync(distro.path(".mast", `.setup-v${VERSION}-codex`));
+    expect(distro.run().status).toBe(0);
+    expect(fingerprint(config)).toEqual(removed);
+  });
+
+  it("retries a failed late notify merge without rerunning completed hooks", () => {
+    const distro = new Distro();
+    expect(distro.run().status).toBe(0);
+    distro.withCodex();
+    const config = distro.path(".codex", "config.toml");
+    mkdirSync(`${config}.mast-tmp`);
+    expect(distro.run().stderr.join("\n")).toContain("Codex notify wiring failed");
+    expect(distro.agentMarker("codex")).toBe(true);
+    const hooks = fingerprint(distro.codexHooks());
+    rmSync(`${config}.mast-tmp`, { recursive: true });
+    expect(distro.run().status).toBe(0);
+    expect(readFileSync(config, "utf8")).toBe(V13_CODEX_CONFIG);
+    expect(fingerprint(distro.codexHooks())).toEqual(hooks);
+  });
+
+  it("keeps a custom notify when Codex is installed after Mast", () => {
+    const distro = new Distro();
+    expect(distro.run().status).toBe(0);
+    distro.withCodex();
+    const config = distro.write(distro.path(".codex", "config.toml"), 'notify = ["my-notify"]\n');
+    const original = fingerprint(config);
+    expect(distro.run().status).toBe(0);
+    expect(fingerprint(config)).toEqual(original);
+    expect(distro.log()).toContain("codex: notify already set");
   });
 
   it("after Antigravity CLI arrives, keeps every opt-out the user made since setup and repeats no earlier notice", () => {
@@ -986,7 +1048,7 @@ linuxSuite("provisioning script (setup_script() as streamed into bash -s)", { ti
     expect(rerun).toEqual({ status: 0, stdout: "", stderr: [CODEX_PYTHON_NOTICE] });
     expect(distro.agentMarker("codex")).toBe(true);
     expect(existsSync(distro.codexHooks())).toBe(false);
-    expect(readFileSync(distro.path(".codex", "config.toml"), "utf8")).toBe('model = "gpt-5"\n');
+    expect(readFileSync(distro.path(".codex", "config.toml"), "utf8")).toBe(V13_CODEX_CONFIG);
     // 전체 설치가 깔아 둔 Claude 디스패처 행이 이 기록을 쓴다.
     expect(existsSync(mastPython) ? readFileSync(mastPython, "utf8") : null).toBe(recorded);
     const rerunLog = distro.log().slice(log.length);
@@ -1018,7 +1080,7 @@ linuxSuite("provisioning script (setup_script() as streamed into bash -s)", { ti
     expect(readJson(distro.codexHooks())).toEqual(FRESH_CODEX);
     expect(distro.agentMarker("codex")).toBe(true);
     expect(readJson(distro.claudeSettings())).toEqual(CLAUDE_STATUS_ONLY);
-    expect(readFileSync(distro.path(".codex", "config.toml"), "utf8")).toBe('model = "gpt-5"\n');
+    expect(readFileSync(distro.path(".codex", "config.toml"), "utf8")).toBe(V13_CODEX_CONFIG);
     const rerunLog = distro.log().slice(log.length);
     expect(rerunLog).toContain(AGENT_ONLY_LOG);
     expect(rerunLog).toContain(`dispatcher python: ${join(distro.tools, "python3")} (3.8.0)`);
@@ -1083,14 +1145,14 @@ linuxSuite("provisioning script (setup_script() as streamed into bash -s)", { ti
     expect(readFileSync(mastPython, "utf8")).toBe(`${join(distro.tools, "python3")}\n`);
     expect(readJson(distro.codexHooks())).toEqual(FRESH_CODEX);
     expect(distro.agentMarker("codex")).toBe(true);
-    expect(readFileSync(distro.path(".codex", "config.toml"), "utf8")).toBe('model = "gpt-5"\n');
+    expect(readFileSync(distro.path(".codex", "config.toml"), "utf8")).toBe(V13_CODEX_CONFIG);
 
     const log = distro.log();
     expect(distro.run()).toEqual({ status: 0, stdout: "", stderr: [] });
     expect(distro.log().slice(log.length)).not.toContain(FULL_RUN_LOG);
   });
 
-  it.each(["mast-hooks-merge.py", "mast-agent-hook.py", "mast-codex-hook.sh", "mast-agy-hook.sh", "mast-notify.sh", "mast-auto-resume.py", "mast-presentation.py", "codex"])(
+  it.each(["mast-hooks-merge.py", "mast-agent-hook.py", "mast-codex-hook.sh", "mast-agy-hook.sh", "mast-notify.sh", "mast-codex-notify.sh", "mast-auto-resume.py", "mast-presentation.py", "codex"])(
     "runs every step again, once, when %s is missing from ~/.mast/bin",
     (name) => {
       const distro = new Distro();
@@ -1917,8 +1979,8 @@ linuxSuite("mast update (WSL CLI and the Windows PowerShell handoff)", { timeout
     expect(help.stdout).toContain("\n  mast update                        update mast on Windows via its installer script\n");
   });
 
-  it("is setup version 30, so existing installs rerun setup and receive the read helper", () => {
-    expect(VERSION).toBe(30);
+  it("is setup version 31, so existing installs also check Codex notify", () => {
+    expect(VERSION).toBe(31);
   });
 
   it("lists read in the installed CLI's help and rejects a bad --lines before sending", () => {

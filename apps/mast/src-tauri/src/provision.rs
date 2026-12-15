@@ -38,7 +38,7 @@ use crate::winlog;
 /// 설치 스크립트 버전. 마커 파일명(`~/.mast/.setup-v<N>`)에 들어가므로, 스크립트
 /// 내용을 바꿔 기존 사용자에게도 다시 깔아야 할 때 이 값을 올리면 된다 (마커가
 /// 달라져 전원 재실행). 스크립트 본문의 `@SETUP_VERSION@` 자리에 치환된다.
-const SETUP_VERSION: u32 = 30;
+const SETUP_VERSION: u32 = 31;
 
 /// 설치 스크립트 heredoc 에 통째로 들어가는 레포 파일들: (자리표시자, heredoc 종결 줄, 내용).
 ///
@@ -441,6 +441,7 @@ set -u
 MAST_HOME="$HOME/.mast"
 MARKER="$MAST_HOME/.setup-v@SETUP_VERSION@"
 CODEX_MARKER="$MARKER-codex"
+CODEX_NOTIFY_MARKER="$MARKER-codex-notify"
 AGY_MARKER="$MARKER-agy"
 LOG="$MAST_HOME/setup.log"
 NOTIFY="$MAST_HOME/bin/mast-notify.sh"
@@ -466,6 +467,12 @@ PY_CHECK='import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(sys.ver
 
 # 마커만 보면 이 버전을 설치한 뒤에 깐 Codex·Antigravity CLI 는 다음 버전까지 훅이 없다. 에이전트 디렉터리가
 # 있는데 그 단계가 끝난 기록이 없으면 그 단계만 한 번 더 돈다(아래 "agent steps only").
+# config.toml 은 ~/.codex 및 hooks.json 보다 나중에 생길 수 있다. 한 번 처리한 뒤에는
+# 사용자가 지운 notify 를 훅 재시도 때 되살리지 않는다.
+CODEX_NOTIFY_PENDING=no
+if [ -f "$CODEX_CONFIG" ] && [ ! -f "$CODEX_NOTIFY_MARKER" ]; then
+  CODEX_NOTIFY_PENDING=yes
+fi
 CODEX_PENDING=no
 AGY_PENDING=no
 if [ -d "$HOME/.codex" ] && [ ! -f "$CODEX_MARKER" ]; then
@@ -645,6 +652,167 @@ install_embedded() {
     exit 1
   fi
   log "installed: $1"
+}
+
+# --- 6. Codex notify --------------------------------------------------------------------
+# Codex's notify program is run once per completed turn, which maps to mast:idle.
+# An existing notify key is the user's own integration and stays — with exactly one
+# exception: a line byte-for-byte identical to the one *mast itself* wrote (unchanged from
+# setup v2 through v6) is
+# ours to upgrade, and is replaced with the one that runs mast-codex-notify.sh (which the
+# older line could not, because it threw the payload away). Anything else, including a line
+# that merely mentions our scripts, is reported and left alone.
+# A missing config.toml means Codex is not installed here — we do not create one.
+codex_notify_step() {
+  if [ ! -f "$CODEX_CONFIG" ]; then
+    log "codex: no $CODEX_CONFIG; skipped (Codex not installed here)"
+  elif python3 - "$CODEX_CONFIG" "$NOTIFY_CMD" "$CODEX_NOTIFY_CMD" <<'MAST_CODEX_EOF' >> "$LOG" 2>&1
+import os
+import re
+import shutil
+import sys
+
+try:
+    import tomllib  # python 3.11+ — Ubuntu 24.04 ships 3.12
+except ModuleNotFoundError:
+    tomllib = None
+
+config_path, notify_cmd, codex_notify_cmd = sys.argv[1], sys.argv[2], sys.argv[3]
+
+COMMENT = "# mast: notify on turn completion (added automatically; delete these two lines to opt out)"
+# A TOML literal string (single quotes) holds the shell command, so the double quotes
+# inside it need no escaping. Codex appends the payload JSON as the final argv element, so
+# `bash -lc <script> <json>` puts it in "$0" — that is how it reaches the script's $1.
+COMMAND = 'exec %s "$0"' % codex_notify_cmd
+VALUE = 'notify = ["bash", "-lc", \'%s\']' % COMMAND
+EXPECTED = ["bash", "-lc", COMMAND]
+# The line setups v2 through v6 wrote, verbatim (identical across them). Only this one is
+# ever replaced.
+LEGACY_VALUE = 'notify = ["bash", "-lc", \'%s mast:idle "codex turn complete" < /dev/null\']' % notify_cmd
+# Marks a notify line as talking about our scripts without being one we wrote.
+MARKS = ("mast-notify.sh", "mast-codex-notify.sh")
+
+with open(config_path, encoding="utf-8") as handle:
+    text = handle.read()
+lines = text.split("\n")
+
+# Never rewrite a file we cannot parse — same rule as the Claude settings merge.
+if tomllib is not None:
+    try:
+        tomllib.loads(text)
+    except Exception as err:
+        print("codex: %s does not parse as TOML (%s); left untouched" % (config_path, err))
+        raise SystemExit(0)
+
+existing = [index for index, line in enumerate(lines) if re.match(r"\s*notify\s*=", line)]
+if existing:
+    # More than one match means the line scan cannot tell which key is the root-table
+    # notify (a `notify =` inside a table reads the same here), so nothing is touched.
+    if len(existing) > 1:
+        print("codex: %s has more than one notify line; left untouched" % config_path)
+        raise SystemExit(0)
+    index = existing[0]
+    line = lines[index]
+    current = line.strip()
+    if current == VALUE:
+        print("codex: notify already runs mast-codex-notify.sh in %s; left untouched"
+              % config_path)
+        raise SystemExit(0)
+    if current != LEGACY_VALUE:
+        if any(mark in current for mark in MARKS):
+            print("codex: notify in %s runs a mast script but is not the line mast "
+                  "wrote; left untouched — replace it with %s by hand for Codex resume "
+                  "hints" % (config_path, VALUE))
+        else:
+            print("codex: notify already set in %s; left untouched" % config_path)
+        raise SystemExit(0)
+
+    # Ours, and stale: swap the value in place. Indentation is preserved and nothing else
+    # in the file moves, so unlike the insertion path below there is no position to guess.
+    indent = line[: len(line) - len(line.lstrip())]
+    merged_lines = list(lines)
+    merged_lines[index] = indent + VALUE
+    merged = "\n".join(merged_lines)
+    if not merged.endswith("\n"):
+        merged += "\n"
+    # Same re-parse gate as the insertion path: write only what provably parses and
+    # provably lands the value we meant in the root table.
+    if tomllib is not None:
+        try:
+            parsed = tomllib.loads(merged)
+        except Exception as err:
+            print("codex: refusing to write %s — the notify upgrade would break it (%s); "
+                  "left untouched" % (config_path, err))
+            raise SystemExit(0)
+        if parsed.get("notify") != EXPECTED:
+            print("codex: refusing to write %s — the notify upgrade would not land in the "
+                  "root table; left untouched" % config_path)
+            raise SystemExit(0)
+    tmp = config_path + ".mast-tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(merged)
+    shutil.copymode(config_path, tmp)
+    os.replace(tmp, config_path)
+    print("codex: notify upgraded to mast-codex-notify.sh in %s" % config_path)
+    raise SystemExit(0)
+
+# notify is a root-table key, so it must be inserted **before the first table header**.
+# Appending at EOF would silently make it a key of whatever table ends the file.
+# The line scan can misread a `[` inside a multiline array or string as a table
+# header, so the merged result is re-parsed below before anything is written.
+insert_at = len(lines)
+for index, line in enumerate(lines):
+    if re.match(r"\s*\[", line):
+        insert_at = index
+        break
+
+head, tail = lines[:insert_at], lines[insert_at:]
+block = [COMMENT, VALUE]
+if head and head[-1].strip():
+    block.insert(0, "")
+if tail:
+    block.append("")
+merged = "\n".join(head + block + tail)
+if not merged.endswith("\n"):
+    merged += "\n"
+
+# Write only when the result provably parses AND notify landed in the root table —
+# otherwise refuse untouched (a wrong guess must never corrupt a user config).
+if tomllib is not None:
+    try:
+        parsed = tomllib.loads(merged)
+    except Exception as err:
+        print("codex: refusing to write %s — the insertion would break it (%s); "
+              "add notify to the root table manually" % (config_path, err))
+        raise SystemExit(0)
+    if parsed.get("notify") != EXPECTED:
+        print("codex: refusing to write %s — notify would not land in the root table; "
+              "add it manually" % config_path)
+        raise SystemExit(0)
+elif insert_at != len(lines):
+    # Without a parser the insertion point is a guess; only the no-tables case is
+    # unambiguous.
+    print("codex: tomllib unavailable and %s has tables; add notify manually" % config_path)
+    raise SystemExit(0)
+
+tmp = config_path + ".mast-tmp"
+with open(tmp, "w", encoding="utf-8") as handle:
+    handle.write(merged)
+shutil.copymode(config_path, tmp)
+os.replace(tmp, config_path)
+print("codex: notify added to %s" % config_path)
+MAST_CODEX_EOF
+  then
+    if ! command -v jq > /dev/null 2>&1; then
+      log "codex: jq not found on setup PATH; Codex resume requires jq on the notify PATH"
+    fi
+    agent_step_done "$CODEX_NOTIFY_MARKER"
+    log "codex: step done"
+  else
+    log "codex: notify wiring failed (see the message above)"
+    echo "[mast] setup: Codex notify wiring failed; see ~/.mast/setup.log" >&2
+    return 1
+  fi
 }
 
 # --- 6c. Codex hooks (~/.codex/hooks.json) -----------------------------------------------
@@ -912,21 +1080,98 @@ MAST_ZSHRC_EOF
 MAST_ZLOGIN_EOF
 fi
 
+# --- 6e. OpenCode plugin -------------------------------------------------------------------
+# OpenCode 설치기의 PATH 줄이 ~/.bashrc의 비대화형 가드 뒤에 있으므로
+# 비대화형 setup에서 command -v만 보면 설치된 CLI도 놓친다.
+opencode_installed() {
+  [ -x "$HOME/.opencode/bin/opencode" ] || command -v opencode > /dev/null 2>&1
+}
+
+opencode_plugin_step() {
+  install_embedded "$MAST_HOME/bin/mast-opencode-plugin.js" data <<'MAST_OPENCODE_PLUGIN_EOF'
+@OPENCODE_PLUGIN@
+MAST_OPENCODE_PLUGIN_EOF
+  if python3 - "$MAST_HOME/bin/mast-opencode-plugin.js" "$MAST_HOME/opencode-plugin-owner.json" <<'MAST_OPENCODE_INSTALL_EOF' >> "$LOG" 2>&1
+import hashlib
+import json
+import os
+import sys
+
+source, owner_file = sys.argv[1:]
+config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.environ["HOME"], ".config")
+target = os.path.join(config_home, "opencode", "plugins", "mast.js")
+data = open(source, "rb").read()
+digest = hashlib.sha256(data).hexdigest()
+
+owner = {}
+try:
+    with open(owner_file, encoding="utf-8") as handle:
+        owner = json.load(handle)
+except FileNotFoundError:
+    pass
+
+if os.path.lexists(target):
+    if os.path.islink(target) or not os.path.isfile(target):
+        print("opencode: existing plugin is not a regular file; left untouched: %s" % target)
+        raise SystemExit(0)
+    current = hashlib.sha256(open(target, "rb").read()).hexdigest()
+    if owner.get("path") != target or current not in owner.get("hashes", []):
+        print("opencode: existing plugin is not mast-owned; left untouched: %s" % target)
+        raise SystemExit(0)
+    if current == digest:
+        print("opencode: managed plugin already current: %s" % target)
+        raise SystemExit(0)
+
+os.makedirs(os.path.dirname(target), exist_ok=True)
+# 두 파일의 교체 사이에 종료돼도 재시도할 수 있도록 이전/새 내용의 해시를 먼저 기록한다.
+hashes = [digest]
+if os.path.isfile(target):
+    hashes.append(hashlib.sha256(open(target, "rb").read()).hexdigest())
+owner_tmp = owner_file + ".tmp"
+with open(owner_tmp, "w", encoding="utf-8") as handle:
+    json.dump({"path": target, "hashes": hashes}, handle)
+os.replace(owner_tmp, owner_file)
+
+plugin_tmp = target + ".mast-tmp"
+with open(plugin_tmp, "wb") as handle:
+    handle.write(data)
+if os.path.lexists(target):
+    os.replace(plugin_tmp, target)
+else:
+    os.link(plugin_tmp, target)
+    os.unlink(plugin_tmp)
+print("opencode: managed plugin installed: %s" % target)
+MAST_OPENCODE_INSTALL_EOF
+  then
+    agent_step_done "$MARKER-opencode"
+    log "opencode: plugin step done"
+  else
+    echo "[mast] setup: OpenCode plugin installation failed; see ~/.mast/setup.log" >&2
+    exit 1
+  fi
+}
+
+# 전체 설치 뒤 OpenCode 가 생겨도 플러그인만 한 번 설치한다. 사용자가 지운 플러그인은 그대로 둔다.
+OPENCODE_PENDING=no
+if [ ! -f "$MARKER-opencode" ] && opencode_installed; then
+  OPENCODE_PENDING=yes
+fi
+
 # 자동 재실행 helper 가 빠졌으면 마커가 있어도 아래 누락 검사까지 가서 설치를 다시 돈다.
-if [ -f "$MARKER" ] && [ "$CODEX_PENDING" = no ] && [ "$AGY_PENDING" = no ] \
-  && [ -f "$MAST_HOME/bin/mast-auto-resume.py" ]; then
+if [ -f "$MARKER" ] && [ "$CODEX_PENDING" = no ] && [ "$CODEX_NOTIFY_PENDING" = no ] && [ "$AGY_PENDING" = no ] \
+  && [ "$OPENCODE_PENDING" = no ] && [ -f "$MAST_HOME/bin/mast-auto-resume.py" ]; then
   exit 0
 fi
 
 # --- agent steps only ---------------------------------------------------------------------
 # 마커가 있으면 나머지 단계는 이미 끝났다. 다시 돌리면 사용자가 opt-out 으로 지운 Codex notify 줄·AGENTS.md 블록·
 # 훅 행이 버전이 바뀌지 않았는데도 되살아나므로, 남은 에이전트 단계만 설치된 파일로 돈다. 그 파일이 없으면 전체
-# 설치로 간다. 목록은 두 단계가 실행하는 파일, 설치한 훅이 실행하는 파일, 셸이 실행하는 helper(자동 재실행, mast open/diff/layout, codex 래퍼) 전부다.
+# 설치로 간다. 목록은 각 단계가 실행하는 파일, 설치한 훅이 실행하는 파일, 셸이 실행하는 helper(자동 재실행, mast open/diff/layout, codex 래퍼) 전부다.
 # 빠진 채 이 경로를 돌면 병합이 매 실행 실패하거나 없는 파일을 가리키는 훅이 끝난 단계로 기록된다.
 if [ -f "$MARKER" ]; then
   missing=""
   for file in "$HOOKS_MERGE" "$MAST_HOME/bin/mast-agent-hook.py" "$MAST_HOME/bin/mast-codex-hook.sh" \
-      "$MAST_HOME/bin/mast-agy-hook.sh" "$NOTIFY" "$MAST_HOME/bin/mast-auto-resume.py" \
+      "$MAST_HOME/bin/mast-agy-hook.sh" "$NOTIFY" "$CODEX_NOTIFY" "$MAST_HOME/bin/mast-auto-resume.py" \
       "$MAST_HOME/bin/mast-presentation.py" "$MAST_HOME/bin/codex"; do
     [ -f "$file" ] || missing="$file"
   done
@@ -936,8 +1181,18 @@ if [ -f "$MARKER" ]; then
       DISPATCHER=unresolved
       codex_hooks_step
     fi
+    if [ "$CODEX_NOTIFY_PENDING" = yes ]; then
+      if command -v python3 > /dev/null 2>&1; then
+        codex_notify_step
+      else
+        log "codex: notify deferred until the interpreter is available"
+      fi
+    fi
     if [ "$AGY_PENDING" = yes ]; then
       agy_hooks_step
+    fi
+    if [ "$OPENCODE_PENDING" = yes ] && python3_gate; then
+      opencode_plugin_step
     fi
     exit 0
   fi
@@ -1868,160 +2123,7 @@ else
   exit 1
 fi
 
-# --- 6. Codex notify --------------------------------------------------------------------
-# Codex's notify program is run once per completed turn, which maps to mast:idle.
-# An existing notify key is the user's own integration and stays — with exactly one
-# exception: a line byte-for-byte identical to the one *mast itself* wrote (unchanged from
-# setup v2 through v6) is
-# ours to upgrade, and is replaced with the one that runs mast-codex-notify.sh (which the
-# older line could not, because it threw the payload away). Anything else, including a line
-# that merely mentions our scripts, is reported and left alone.
-# A missing config.toml means Codex is not installed here — we do not create one.
-if [ ! -f "$CODEX_CONFIG" ]; then
-  log "codex: no $CODEX_CONFIG; skipped (Codex not installed here)"
-elif python3 - "$CODEX_CONFIG" "$NOTIFY_CMD" "$CODEX_NOTIFY_CMD" <<'MAST_CODEX_EOF' >> "$LOG" 2>&1
-import os
-import re
-import shutil
-import sys
-
-try:
-    import tomllib  # python 3.11+ — Ubuntu 24.04 ships 3.12
-except ModuleNotFoundError:
-    tomllib = None
-
-config_path, notify_cmd, codex_notify_cmd = sys.argv[1], sys.argv[2], sys.argv[3]
-
-COMMENT = "# mast: notify on turn completion (added automatically; delete these two lines to opt out)"
-# A TOML literal string (single quotes) holds the shell command, so the double quotes
-# inside it need no escaping. Codex appends the payload JSON as the final argv element, so
-# `bash -lc <script> <json>` puts it in "$0" — that is how it reaches the script's $1.
-COMMAND = 'exec %s "$0"' % codex_notify_cmd
-VALUE = 'notify = ["bash", "-lc", \'%s\']' % COMMAND
-EXPECTED = ["bash", "-lc", COMMAND]
-# The line setups v2 through v6 wrote, verbatim (identical across them). Only this one is
-# ever replaced.
-LEGACY_VALUE = 'notify = ["bash", "-lc", \'%s mast:idle "codex turn complete" < /dev/null\']' % notify_cmd
-# Marks a notify line as talking about our scripts without being one we wrote.
-MARKS = ("mast-notify.sh", "mast-codex-notify.sh")
-
-with open(config_path, encoding="utf-8") as handle:
-    text = handle.read()
-lines = text.split("\n")
-
-# Never rewrite a file we cannot parse — same rule as the Claude settings merge.
-if tomllib is not None:
-    try:
-        tomllib.loads(text)
-    except Exception as err:
-        print("codex: %s does not parse as TOML (%s); left untouched" % (config_path, err))
-        raise SystemExit(0)
-
-existing = [index for index, line in enumerate(lines) if re.match(r"\s*notify\s*=", line)]
-if existing:
-    # More than one match means the line scan cannot tell which key is the root-table
-    # notify (a `notify =` inside a table reads the same here), so nothing is touched.
-    if len(existing) > 1:
-        print("codex: %s has more than one notify line; left untouched" % config_path)
-        raise SystemExit(0)
-    index = existing[0]
-    line = lines[index]
-    current = line.strip()
-    if current == VALUE:
-        print("codex: notify already runs mast-codex-notify.sh in %s; left untouched"
-              % config_path)
-        raise SystemExit(0)
-    if current != LEGACY_VALUE:
-        if any(mark in current for mark in MARKS):
-            print("codex: notify in %s runs a mast script but is not the line mast "
-                  "wrote; left untouched — replace it with %s by hand for Codex resume "
-                  "hints" % (config_path, VALUE))
-        else:
-            print("codex: notify already set in %s; left untouched" % config_path)
-        raise SystemExit(0)
-
-    # Ours, and stale: swap the value in place. Indentation is preserved and nothing else
-    # in the file moves, so unlike the insertion path below there is no position to guess.
-    indent = line[: len(line) - len(line.lstrip())]
-    merged_lines = list(lines)
-    merged_lines[index] = indent + VALUE
-    merged = "\n".join(merged_lines)
-    if not merged.endswith("\n"):
-        merged += "\n"
-    # Same re-parse gate as the insertion path: write only what provably parses and
-    # provably lands the value we meant in the root table.
-    if tomllib is not None:
-        try:
-            parsed = tomllib.loads(merged)
-        except Exception as err:
-            print("codex: refusing to write %s — the notify upgrade would break it (%s); "
-                  "left untouched" % (config_path, err))
-            raise SystemExit(0)
-        if parsed.get("notify") != EXPECTED:
-            print("codex: refusing to write %s — the notify upgrade would not land in the "
-                  "root table; left untouched" % config_path)
-            raise SystemExit(0)
-    tmp = config_path + ".mast-tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        handle.write(merged)
-    shutil.copymode(config_path, tmp)
-    os.replace(tmp, config_path)
-    print("codex: notify upgraded to mast-codex-notify.sh in %s" % config_path)
-    raise SystemExit(0)
-
-# notify is a root-table key, so it must be inserted **before the first table header**.
-# Appending at EOF would silently make it a key of whatever table ends the file.
-# The line scan can misread a `[` inside a multiline array or string as a table
-# header, so the merged result is re-parsed below before anything is written.
-insert_at = len(lines)
-for index, line in enumerate(lines):
-    if re.match(r"\s*\[", line):
-        insert_at = index
-        break
-
-head, tail = lines[:insert_at], lines[insert_at:]
-block = [COMMENT, VALUE]
-if head and head[-1].strip():
-    block.insert(0, "")
-if tail:
-    block.append("")
-merged = "\n".join(head + block + tail)
-if not merged.endswith("\n"):
-    merged += "\n"
-
-# Write only when the result provably parses AND notify landed in the root table —
-# otherwise refuse untouched (a wrong guess must never corrupt a user config).
-if tomllib is not None:
-    try:
-        parsed = tomllib.loads(merged)
-    except Exception as err:
-        print("codex: refusing to write %s — the insertion would break it (%s); "
-              "add notify to the root table manually" % (config_path, err))
-        raise SystemExit(0)
-    if parsed.get("notify") != EXPECTED:
-        print("codex: refusing to write %s — notify would not land in the root table; "
-              "add it manually" % config_path)
-        raise SystemExit(0)
-elif insert_at != len(lines):
-    # Without a parser the insertion point is a guess; only the no-tables case is
-    # unambiguous.
-    print("codex: tomllib unavailable and %s has tables; add notify manually" % config_path)
-    raise SystemExit(0)
-
-tmp = config_path + ".mast-tmp"
-with open(tmp, "w", encoding="utf-8") as handle:
-    handle.write(merged)
-shutil.copymode(config_path, tmp)
-os.replace(tmp, config_path)
-print("codex: notify added to %s" % config_path)
-MAST_CODEX_EOF
-then
-  log "codex: step done"
-else
-  log "codex: notify wiring failed (see the message above)"
-  echo "[mast] setup: Codex notify wiring failed; see ~/.mast/setup.log" >&2
-  exit 1
-fi
+codex_notify_step || exit 1
 
 # --- 6b. Codex global guidance (~/.codex/AGENTS.md) -------------------------------------
 # Codex does not read Claude's skills, so its equivalent discovery surface is the global
@@ -2082,70 +2184,8 @@ fi
 codex_hooks_step
 agy_hooks_step
 
-# --- 6e. OpenCode plugin -------------------------------------------------------------------
-# OpenCode 설치기의 PATH 줄이 ~/.bashrc의 비대화형 가드 뒤에 있으므로
-# 비대화형 setup에서 command -v만 보면 설치된 CLI도 놓친다.
-if [ -x "$HOME/.opencode/bin/opencode" ] || command -v opencode > /dev/null 2>&1; then
-  cat > "$MAST_HOME/bin/mast-opencode-plugin.js" <<'MAST_OPENCODE_PLUGIN_EOF'
-@OPENCODE_PLUGIN@
-MAST_OPENCODE_PLUGIN_EOF
-  if python3 - "$MAST_HOME/bin/mast-opencode-plugin.js" "$MAST_HOME/opencode-plugin-owner.json" <<'MAST_OPENCODE_INSTALL_EOF' >> "$LOG" 2>&1
-import hashlib
-import json
-import os
-import sys
-
-source, owner_file = sys.argv[1:]
-config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.environ["HOME"], ".config")
-target = os.path.join(config_home, "opencode", "plugins", "mast.js")
-data = open(source, "rb").read()
-digest = hashlib.sha256(data).hexdigest()
-
-owner = {}
-try:
-    with open(owner_file, encoding="utf-8") as handle:
-        owner = json.load(handle)
-except FileNotFoundError:
-    pass
-
-if os.path.lexists(target):
-    if os.path.islink(target) or not os.path.isfile(target):
-        print("opencode: existing plugin is not a regular file; left untouched: %s" % target)
-        raise SystemExit(0)
-    current = hashlib.sha256(open(target, "rb").read()).hexdigest()
-    if owner.get("path") != target or current not in owner.get("hashes", []):
-        print("opencode: existing plugin is not mast-owned; left untouched: %s" % target)
-        raise SystemExit(0)
-    if current == digest:
-        print("opencode: managed plugin already current: %s" % target)
-        raise SystemExit(0)
-
-os.makedirs(os.path.dirname(target), exist_ok=True)
-# 두 파일의 교체 사이에 종료돼도 재시도할 수 있도록 이전/새 내용의 해시를 먼저 기록한다.
-hashes = [digest]
-if os.path.isfile(target):
-    hashes.append(hashlib.sha256(open(target, "rb").read()).hexdigest())
-owner_tmp = owner_file + ".tmp"
-with open(owner_tmp, "w", encoding="utf-8") as handle:
-    json.dump({"path": target, "hashes": hashes}, handle)
-os.replace(owner_tmp, owner_file)
-
-plugin_tmp = target + ".mast-tmp"
-with open(plugin_tmp, "wb") as handle:
-    handle.write(data)
-if os.path.lexists(target):
-    os.replace(plugin_tmp, target)
-else:
-    os.link(plugin_tmp, target)
-    os.unlink(plugin_tmp)
-print("opencode: managed plugin installed: %s" % target)
-MAST_OPENCODE_INSTALL_EOF
-  then
-    log "opencode: plugin step done"
-  else
-    echo "[mast] setup: OpenCode plugin installation failed; see ~/.mast/setup.log" >&2
-    exit 1
-  fi
+if opencode_installed; then
+  opencode_plugin_step
 else
   log "opencode: binary not found; skipped"
 fi
