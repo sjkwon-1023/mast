@@ -146,6 +146,9 @@ jobs:
       - name: Browser settings tests (x64 Windows, native)
         run: cargo test -p mast-app --target x86_64-pc-windows-msvc commands::tests
 
+      - name: Toast helper isolation tests (x64 Windows, native)
+        run: cargo test -p mast-app --target x86_64-pc-windows-msvc toast::tests
+
       - name: Browser state tests (x64 Windows, native)
         run: cargo test -p mast-app --target x86_64-pc-windows-msvc browser
 

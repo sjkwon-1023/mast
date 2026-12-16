@@ -158,3 +158,25 @@ the other unix builds have no click handling and are unchanged.
 `commands::tests` run passes on that target. No automated test runs through the WinRT callback. The
 click path is checked only by the device run pending in `docs/WINDOWS-BUILD.md` §10 "Unreleased —
 notification navigation field verification".
+
+## Amendment (2026-12-16) — isolate Windows toast delivery
+
+Four Windows Error Reporting records for mast 1.3.2 identified the same access violation in
+`wpnapps.dll` (10.0.26100.10248, offset `0x5c510`). A Codex permission prompt reproduced the
+exit just after the banner appeared. The call did not leave a result in `toast.log`. The reports
+do not identify the faulting API or establish a particular trigger inside Windows.
+
+The first toast starts one copy of the running executable in `--mast-toast-helper` mode. It
+declares the same app identity, initializes WinRT on an MTA thread and skips Tauri startup,
+shortcut installation and session restore. A native access violation on another thread of
+the main process would still terminate the terminal sessions. A separate process protects them.
+
+The parent queues up to 32 requests and sends one at a time over private pipes. The child
+returns the result of showing each toast and can send a tab ID on activation at any time.
+The parent owns window focus, tab navigation and logging. Only the helper sees the WinRT
+callbacks. Closing the input pipe on app exit ends the helper.
+
+On a broken pipe or a 10-second response timeout the parent discards the helper. A later
+notification starts a fresh one. The failed request may already have displayed a banner, so
+it is never replayed. Clicks on banners owned by a dead helper are lost. The in-app waiting
+indicators and waiting-tab shortcut remain available.

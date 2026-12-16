@@ -966,10 +966,7 @@ const TOAST_LOG_FILE: &str = "toast.log";
 #[cfg(windows)]
 const TOAST_LOG_MAX_BYTES: u64 = 64 * 1024;
 
-/// needsInput OS 토스트 — WinRT 토스트를 **직접** 띄우고 `Toast::show()` 의 결과를
-/// 그대로 돌려준다. `tauri-plugin-notification` 2.3.3 은 발송 오류를 삼켜서
-/// (`desktop.rs:216`) 토스트가 안 뜰 때 원인을 좁힐 수 없었다.
-///
+/// needsInput OS 토스트. WinRT 발송과 클릭 수신은 별도 프로세스가 맡는다.
 /// 발신 AUMID 는 셸에 등록하는 값과 같은 [`crate::app_identity::APP_USER_MODEL_ID`] 다.
 ///
 /// **언제 부를지는 전적으로 프론트 계약이다**: `app/main.ts` 의 `notifyNeedsInput` 이
@@ -980,32 +977,18 @@ const TOAST_LOG_MAX_BYTES: u64 = 64 * 1024;
 /// 판정하지 않는 이유는 판정을 두 곳에 두면 두 사실이 어긋나기 때문이다 — 프론트가
 /// 쓰는 포커스도 결국 이 프로세스가 보낸 OS 신호(`main.rs` `window-focus`)다.
 ///
-/// 실패는 ① `toast.log` 에 한 줄, ② `Err(사유)` 로 프론트(console.debug) — 두 곳
-/// 모두에 남긴다. 삼키지 않되 UI 동작을 막지도 않는다. 상태도 Dispatcher lock 도
-/// 타지 않고, 호출 빈도가 전이당 1회라 sync 커맨드로 둔다 (sync 커맨드는 메인
-/// 스레드에서 도는데, WinRT 호출에는 그게 오히려 안전하다 — 웹뷰가 이미 초기화해 둔
-/// COM 아파트가 그 스레드에 있다).
-///
+/// 자식이 발송 도중 종료돼도 부모가 실패를 기록하고 호출측에 돌려준다.
 /// `tab` 은 토스트를 누르면 열 탭의 ID 다. 클릭 콜백은 [`on_toast_activated`] 가 받는다.
 #[cfg(windows)]
 #[tauri::command]
-pub fn notify_toast(
+pub async fn notify_toast(
     app: AppHandle,
     title: String,
     body: String,
     log_label: String,
     tab: TabId,
 ) -> Result<(), String> {
-    let on_click = app.clone();
-    let result = tauri_winrt_notification::Toast::new(crate::app_identity::APP_USER_MODEL_ID)
-        .title(&title)
-        .text1(&body)
-        .on_activated(move |_| {
-            on_toast_activated(&on_click, tab);
-            Ok(())
-        })
-        .show()
-        .map_err(|err| format!("cannot show the toast: {err}"));
+    let result = crate::toast::show(&app, tab, title, body).await;
     log_toast_attempt(&app, &log_label, &result);
     result
 }
@@ -1015,14 +998,13 @@ pub fn notify_toast(
 #[cfg(windows)]
 const TOAST_ACTIVATED_EVENT: &str = "toast-activated";
 
-/// 토스트 클릭 — WinRT 가 부르는 콜백에서 실행된다. 메인 창을 앞으로 가져오고 메인 UI 웹뷰에
+/// 토스트 클릭 — 자식의 클릭 이벤트를 읽는 스레드에서 실행된다. 메인 창을 앞으로 가져오고 메인 UI 웹뷰에
 /// 포커스를 준 뒤 탭 ID 를 메인 웹뷰에 보낸다. 탭으로 옮기는 일은 프런트가 `handleNotificationClick`
 /// 으로 한다. 모델 명령을 dispatch 하지 않으므로 Dispatcher lock 도 잡지 않는다. 창 조작은 메인 스레드에서 한다.
 ///
-/// 콜백을 쥐고 있는 것은 WinRT 가 가진 토스트 객체뿐이고, 이 크레이트는 콜백을 쌓는 목록을
-/// 두지 않는다. 실패는 `winlog!` 로만 남기며 제목·본문은 넣지 않는다.
+/// 실패는 `winlog!` 로만 남기며 제목·본문은 넣지 않는다.
 #[cfg(windows)]
-fn on_toast_activated(app: &AppHandle, tab: TabId) {
+pub(crate) fn on_toast_activated(app: &AppHandle, tab: TabId) {
     use tauri::Emitter;
 
     let handle = app.clone();
@@ -1084,6 +1066,9 @@ fn log_toast_attempt(app: &AppHandle, label: &str, result: &Result<(), String>) 
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
+    // 비동기 커맨드들의 기록·회전이 겹치지 않게 한다.
+    static LOG_LOCK: Mutex<()> = Mutex::new(());
+    let Ok(_guard) = LOG_LOCK.lock() else { return };
     let path = dir.join(TOAST_LOG_FILE);
     // 상한을 넘었으면 append 대신 truncate 로 연다 (회전 파일을 따로 두지 않는다 —
     // 최근 이력만 있으면 되는 진단 로그다).

@@ -3461,8 +3461,19 @@ shell of the tab with each result. A needsInput tab is made by resetting it to i
 onset fires:
 
 ```bash
-printf '\033]777;notify;mast:idle;reset\007\033]777;notify;mast:needsInput;navigation check\007'
+printf '\033]777;notify;mast:idle;reset\007'
+sleep 2
+printf '\033]777;notify;mast:needsInput;navigation check\007'
 ```
+
+For the Windows crash regression (ADR-0006 amendment 2026-12-16), use the pause to focus
+another app. Confirm that the main PID, terminal sessions and an ongoing command in another
+pane survive the toast. Repeat with a Codex approval pending for more than two seconds.
+Check `%APPDATA%\app.mast.desktop\toast.log` for one result per attempt. In Task Manager
+show the command line column. Only one child with `--mast-toast-helper` should be running
+after several toasts. End **only that child** between notifications. The next toast should
+start a fresh helper, and clicking it should still reach the correct tab. Exit mast and
+check that the helper exits too.
 
 1. **Visible toast click.** mast is open in the background and the toast is on screen. Click it.
    The main window comes to the front, the tab's workspace and pane become active, and typed text
