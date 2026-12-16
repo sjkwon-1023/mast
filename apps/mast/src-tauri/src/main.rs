@@ -50,6 +50,8 @@ mod router;
 mod secure_remote;
 mod sink;
 mod state;
+#[cfg(windows)]
+mod toast;
 mod update;
 // 클릭 없이 돌아온 창의 키 입력 복구 — Tauri 2.12 로 올리면 지운다 (모듈 doc).
 #[cfg(windows)]
@@ -119,6 +121,13 @@ fn restrict_browser_ipc(handler: impl Fn(tauri::ipc::Invoke) -> bool + Send + Sy
 }
 
 fn main() {
+    // 토스트 전용 자식은 웹뷰·설정·세션 복원·바로가기 설치를 전부 건너뛴다.
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(toast::HELPER_ARG)) {
+        toast::run_helper();
+        return;
+    }
+
     // **웹뷰 초기화보다 먼저다.** Windows 셸에 AUMID 를 선언하고 시작 메뉴 바로가기를
     // 맞춰야 needsInput 토스트가 mast 발신자로 뜬다 (`app_identity` 모듈 doc).
     // 실패해도 부팅은 계속한다.

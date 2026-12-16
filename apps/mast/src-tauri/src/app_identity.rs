@@ -9,7 +9,7 @@
 //!
 //! # 계약
 //!
-//! 등록 AUMID 와 토스트에 실리는 AUMID(`commands::notify_toast` 의 `Toast::new`)가
+//! 등록 AUMID 와 토스트에 실리는 AUMID(`toast` 모듈의 `Toast::new`)가
 //! **정확히 같아야** 표시된다. 둘 다 [`APP_USER_MODEL_ID`] 상수 하나를 쓴다.
 //!
 //! 값을 바꾸면 기존 머신에서 .lnk 재작성과 셸 재색인이 일어나고 Windows 알림 설정의 옛 항목이
@@ -167,18 +167,22 @@ pub fn register() {
     }
 }
 
-fn register_inner() -> Result<ShortcutOutcome, String> {
+/// 토스트 자식도 같은 신원을 선언한다. 바로가기 관리는 메인 프로세스만 한다.
+pub(crate) fn declare_process_identity() -> Result<(), String> {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 
+    let wide_aumid = to_wide(APP_USER_MODEL_ID);
+    unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(wide_aumid.as_ptr())) }
+        .map_err(|err| format!("SetCurrentProcessExplicitAppUserModelID failed: {err}"))
+}
+
+fn register_inner() -> Result<ShortcutOutcome, String> {
     // 바로가기 target 은 **canonicalize 하지 않은** 경로다 — Windows 의 canonicalize 는
     // `\\?\` verbatim 경로를 돌려주는데 그건 .lnk target 으로 부적절하다.
     let exe = std::env::current_exe().map_err(|err| format!("cannot resolve the exe path: {err}"))?;
 
-    // 토스트 발신자 신원의 절반이고, 타스크바 그룹화·창 신원에도 쓰인다.
-    let wide_aumid = to_wide(APP_USER_MODEL_ID);
-    unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(wide_aumid.as_ptr())) }
-        .map_err(|err| format!("SetCurrentProcessExplicitAppUserModelID failed: {err}"))?;
+    declare_process_identity()?;
 
     let appdata = std::env::var_os("APPDATA")
         .ok_or_else(|| "the APPDATA environment variable is not set".to_string())?;
