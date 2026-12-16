@@ -278,11 +278,11 @@ landed. A local x64 run through Windows interop still works
 `WSLENV` has to carry `CARGO_INCREMENTAL=0`, because WSL does not pass its environment into the
 Windows process and rustc's incremental session lock cannot be created on the
 Windows-visible 9P path without it. ARM64 additionally needs `clang` for ring's build script and
-is **CI-only on this machine** — not a local green. `windows-artifacts` builds the x64 + ARM64
-release artifacts and attaches them to a GitHub Release on `workflow_dispatch` or a `v*` tag, and
-`macos-artifacts` does the same for an unsigned `mast-macos-arm64.zip`; the trigger is narrow
-because a release build per push is not needed, not because of runner billing (standard Windows
-runners are free for public repositories). Users install and update either with the
+is **CI-only on this machine** — not a local green. For a requested release, include the
+version bump in the change PR and follow [the release steps](AGENTS.md) through publication.
+`windows-artifacts` and `macos-artifacts` build the Windows x64 and ARM64 binaries and the
+unsigned `mast-macos-arm64.zip` on `workflow_dispatch` or a `v*` tag. Only a tag push publishes
+the files to GitHub Releases. Users install and update either with the
 `scripts/macos/install.sh` / `scripts/win/install.ps1` one-liners (ADR-0033); `windows-gates`
 also runs the Windows installer tests.
 
