@@ -1214,31 +1214,32 @@ set -euo pipefail
 STATUS="${1:?usage: mast-notify.sh <mast:running|mast:needsInput|mast:idle> [body]}"
 BODY="${2:-}"
 
-# Write the OSC bytes to the real terminal device. This implements the two steps of the
-# "tty resolution discipline" above.
-#   1) /dev/tty — if a controlling TTY exists, this is the right answer.
-#   2) /proc ancestor chain — the hook process of Claude Code 2.1.226 has no controlling
-#      TTY, so 1) fails with ENXIO ("No such device or address"). In that case, walk up
-#      from itself through its parents and write to the /dev/pts/* that fd 0/1/2 of each
-#      process points at. The main Claude Code process is attached to mast's pts, so it
-#      is found a few hops up.
-# If neither works, give up silently — a failed notification must not break the Claude session.
+# agy가 명령마다 별도 제어 터미널을 만들 수 있어 탭 셸의 PTY를 먼저 찾는다.
+mast_emit_to_pts() {
+  local pid="$1" payload="$2" fd target
+  for fd in 0 1 2; do
+    target="$(readlink "/proc/$pid/fd/$fd" 2>/dev/null || true)"
+    [[ "$target" =~ ^/dev/pts/[0-9]+$ ]] || continue
+    if { printf '%s' "$payload" > "$target"; } 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 mast_emit() {
   local payload="$1"
 
+  if [[ "${MAST_SHELL_PID:-}" =~ ^[1-9][0-9]*$ ]] && mast_emit_to_pts "$MAST_SHELL_PID" "$payload"; then
+    return 0
+  fi
   if { printf '%s' "$payload" > /dev/tty; } 2>/dev/null; then
     return 0
   fi
 
-  local pid=$$ depth=0 fd target stat ppid
+  local pid=$$ depth=0 stat ppid
   while [[ "$pid" -gt 1 && "$depth" -lt 8 ]]; do
-    for fd in 0 1 2; do
-      target="$(readlink "/proc/$pid/fd/$fd" 2>/dev/null || true)"
-      [[ "$target" == /dev/pts/* ]] || continue
-      if { printf '%s' "$payload" > "$target"; } 2>/dev/null; then
-        return 0
-      fi
-    done
+    mast_emit_to_pts "$pid" "$payload" && return 0
     # /proc/<pid>/stat has the form "<pid> (<comm>) <state> <ppid> ...". comm can contain
     # spaces and parentheses, so cut from after the last ')' and read the ppid that
     # follows state.
@@ -1518,27 +1519,32 @@ require_base64() {
 
 # Same tty resolution discipline as ~/.mast/bin/mast-notify.sh — keep both copies in
 # step (contract: scripts/wsl/claude-hook-example.md, "tty resolution discipline").
-#   1) /dev/tty — if a controlling TTY exists, this is the right answer.
-#   2) /proc ancestor chain — a process without a controlling TTY (a Claude Code hook, for
-#      one) gets ENXIO from 1). Walk up from itself through its parents, up to 8 hops, and
-#      write to the /dev/pts/* that fd 0/1/2 of an ancestor points at.
-# If neither works, give up silently — the channels promise no delivery report.
+# agy가 명령마다 별도 제어 터미널을 만들 수 있어 탭 셸의 PTY를 먼저 찾는다.
+mast_emit_to_pts() {
+  local pid="$1" payload="$2" fd target
+  for fd in 0 1 2; do
+    target="$(readlink "/proc/$pid/fd/$fd" 2>/dev/null || true)"
+    [[ "$target" =~ ^/dev/pts/[0-9]+$ ]] || continue
+    if { printf '%s' "$payload" > "$target"; } 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 mast_emit() {
   local payload="$1"
 
+  if [[ "${MAST_SHELL_PID:-}" =~ ^[1-9][0-9]*$ ]] && mast_emit_to_pts "$MAST_SHELL_PID" "$payload"; then
+    return 0
+  fi
   if { printf '%s' "$payload" > /dev/tty; } 2>/dev/null; then
     return 0
   fi
 
-  local pid=$$ depth=0 fd target stat ppid
+  local pid=$$ depth=0 stat ppid
   while [[ "$pid" -gt 1 && "$depth" -lt 8 ]]; do
-    for fd in 0 1 2; do
-      target="$(readlink "/proc/$pid/fd/$fd" 2>/dev/null || true)"
-      [[ "$target" == /dev/pts/* ]] || continue
-      if { printf '%s' "$payload" > "$target"; } 2>/dev/null; then
-        return 0
-      fi
-    done
+    mast_emit_to_pts "$pid" "$payload" && return 0
     # /proc/<pid>/stat has the form "<pid> (<comm>) <state> <ppid> ...". comm can contain
     # spaces and parentheses, so cut from after the last ')' and read the ppid that
     # follows state.

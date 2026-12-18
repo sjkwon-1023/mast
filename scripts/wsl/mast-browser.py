@@ -90,8 +90,7 @@ def make_request(args):
 
 
 def _open_terminal():
-    # 제어 터미널이 없는 에이전트 셸(Claude Code 의 Bash 도구 등)에서는 /dev/tty 를 열 수 없다.
-    # 같은 디렉터리에 설치되는 훅의 tty 해석(macOS 는 검증한 MAST_TTY, WSL 은 조상 pts)을 그대로 쓴다.
+    # CLI와 훅이 중첩 PTY에서도 같은 Mast 탭으로 보내도록 탐색 코드를 공유한다.
     spec = importlib.util.spec_from_file_location("mast_hook", Path(__file__).resolve().parent / "mast-agent-hook.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
