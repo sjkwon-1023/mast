@@ -458,6 +458,21 @@ linuxSuite("provisioning script (setup_script() as streamed into bash -s)", { ti
     expect(distro.log()).toContain(FULL_RUN_LOG);
   });
 
+  it("refreshes the CLI and hooks on an existing v31 installation", () => {
+    const distro = new Distro();
+    distro.write(distro.path(".mast", ".setup-v31"), "");
+    distro.write(distro.path(".mast", "bin", "mast-auto-resume.py"), "");
+    const cli = distro.path(".mast", "bin", "mast");
+    distro.write(cli, "#!/bin/bash\n");
+
+    expect(distro.run().status).toBe(0);
+    expect(readFileSync(cli, "utf8")).toBe(cliHeredoc());
+    for (const name of ["mast-agent-hook.py", "mast-browser.py"]) {
+      expect(readFileSync(distro.path(".mast", "bin", name), "utf8")).toBe(readFileSync(join(WSL_SCRIPTS, name), "utf8"));
+    }
+    expect(distro.marker()).toBe(true);
+  });
+
   it("does not rewrite the zsh integration files on a run behind the current marker", () => {
     const distro = new Distro().withAgents();
     expect(distro.run().status).toBe(0);
@@ -1977,10 +1992,6 @@ linuxSuite("mast update (WSL CLI and the Windows PowerShell handoff)", { timeout
 
     expect(help.status).toBe(0);
     expect(help.stdout).toContain("\n  mast update                        update mast on Windows via its installer script\n");
-  });
-
-  it("is setup version 31, so existing installs also check Codex notify", () => {
-    expect(VERSION).toBe(31);
   });
 
   it("lists read in the installed CLI's help and rejects a bad --lines before sending", () => {
