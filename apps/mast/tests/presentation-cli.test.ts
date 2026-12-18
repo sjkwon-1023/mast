@@ -499,7 +499,27 @@ print(json.dumps(run_main(["read", "#42"])))
   });
 });
 
-linuxSuite("presentation CLI through a pseudo-terminal without a controlling tty", () => {
+linuxSuite("Mast CLI through a pseudo-terminal", () => {
+  it("routes sends and queries to the tab shell across a nested controlling tty", () => {
+    const { home } = installedHome("nested");
+    const outcome = viaPty(["bash", "-c", `
+      export MAST_SHELL_PID=$$
+      script -qec 'mast send "#42" done && mast ls && mast layout' /dev/null </dev/null
+      exit $?
+    `], home, {
+      env: { MAST: "1", MAST_TAB: "7", PATH: `${home}/.mast/bin:${process.env.PATH}` },
+      replies: {
+        "list-tabs": JSON.stringify({ self_tab: 7, tabs: [] }),
+        presentation: JSON.stringify({ result: LAYOUT_RESULT }),
+      },
+    });
+
+    expect(outcome.sends).toEqual([["#42", "done"], ["#42", "\r"]]);
+    expect(outcome.queries.map(({ kind }) => kind)).toEqual(["list-tabs", "presentation"]);
+    expect(outcome.status).toBe(0);
+    expect(outcome.stdout).not.toContain("\x1b]777;");
+  });
+
   it("reaches the app through the tty fallback and returns its result", () => {
     const { home } = installedHome("fallback");
     const outcome = viaPty(["python3", join(home, ".mast", "bin", "mast-presentation.py"), "layout"], home, {

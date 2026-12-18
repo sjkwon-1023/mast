@@ -88,7 +88,7 @@ afterAll(() => {
 });
 
 // 훅 게이트와 탭 id 는 이 테스트를 돌리는 셸(mast 안의 Claude Code 등)에서 새어 들어오면 안 된다.
-const SCRUBBED_ENV = ["CLAUDECODE", "CODEX_THREAD_ID", "MAST", "MAST_TAB", "MAST_PROMPT_GEN", "CODEX_HOME", "BASH_ENV"];
+const SCRUBBED_ENV = ["CLAUDECODE", "CODEX_THREAD_ID", "MAST", "MAST_TAB", "MAST_SHELL_PID", "MAST_PROMPT_GEN", "CODEX_HOME", "BASH_ENV"];
 
 const CONTRACT_DOC = "scripts/wsl/claude-hook-example.md";
 type ModeCase = {

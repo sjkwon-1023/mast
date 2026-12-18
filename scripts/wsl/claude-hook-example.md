@@ -7,7 +7,7 @@ Code, Codex and Antigravity CLI hooks, Codex's `notify` program, and the shell p
 
 ```
 agent hook (Claude Code / Codex / Antigravity CLI), or Codex's notify program
-  → writes OSC 777 to the resolved TTY (/dev/tty, or an ancestor process's pts)
+  → writes OSC 777 to the resolved TTY (tab shell pts, /dev/tty, or ancestor pts)
   → the Rust PTY reader (mast-core::osc::OscScanner) detects it
   → batched over a 100ms flush window (glue OscRouter)
   → updates the emitting tab's agent status, needs-input badge and unread dot
@@ -565,39 +565,20 @@ state snapshot. The lines are what a terminal emulator (`vt100`) makes of the re
 they can differ from the screen. The retained window can start in the middle of an escape
 sequence, the alternate screen is not re-entered, and fewer DEC modes are understood than by xterm.
 
-## tty resolution discipline — direct `/dev/tty` → ancestor pts fallback
+## tty resolution discipline
 
-**The agent consumes a hook's stdout.** Claude Code and Codex process it as the hook's result
-(used for UI/logs, a decision, or discarded), and Antigravity CLI requires it to be a JSON
-object; none of them lets the bytes flow through to the terminal screen. If a hook script
-simply writes the OSC sequence to standard output with `echo` or `printf`, those bytes never
-reach the real PTY stream and the Rust PTY reader detects nothing.
+에이전트는 훅의 표준 출력을 직접 읽고 agy는 JSON 응답을 기대한다. OSC는 터미널 장치에 직접 쓴다.
+WSL의 CLI와 훅은 다음 순서로 처음 사용할 수 있는 터미널을 선택한다.
 
-A hook script must therefore write the OSC sequence **directly to the terminal device, not
-to standard output**. The problem is finding that device: a single `> /dev/tty` is not
-enough.
+1. `MAST_SHELL_PID`가 가리키는 탭 셸의 fd 0, 1, 2에서 `/dev/pts/<숫자>`를 찾는다.
+   agy의 명령 실행기는 별도 PTY를 할당하므로 그 안에서 `/dev/tty`에 쓰면 Mast까지 전달되지 않는다.
+2. 탭 셸의 PTY를 사용할 수 없으면 `/dev/tty`를 시도한다.
+3. Claude Code 2.1.226의 훅처럼 제어 터미널이 없어 `ENXIO`가 발생하면 현재 프로세스부터
+   `/proc/<pid>/stat`의 부모 PID를 따라 최대 8개 프로세스의 fd 0, 1, 2를 확인한다.
 
-**Measured (Claude Code 2.1.226, checkpoint 2):** the hook process **has no controlling
-TTY**, so `> /dev/tty` fails with `No such device or address` (ENXIO). Meanwhile **the main
-Claude Code process is still attached to the `/dev/pts/N` that mast opened** — the device
-is alive, only the hook side lacks a handle to it. That is why `mast_emit` in the example
-below resolves the tty in two steps.
+터미널을 찾지 못해도 알림 실패로 에이전트 세션을 중단하지 않는다.
 
-1. **Direct `/dev/tty`** — if a controlling TTY exists (running it by hand, launching the
-   hook through another path, a future version where this premise changes), this is the
-   right answer and it is done in one shot.
-2. **Ancestor pts fallback** — if step 1 fails, walk up from the process itself through the
-   PPID in `/proc/<pid>/stat`, up to 8 hops, and if the `readlink` of fd 0/1/2 of any of
-   those processes points at `/dev/pts/*`, write there. **The nearest ancestor wins** — even
-   with nested terminals it picks its own pane's pts rather than the outer terminal's.
-
-If both fail (no pts in the ancestor chain — e.g. the hook runs after being reparented to
-init), it **gives up silently and exits 0.** A failed notification delivery breaking the
-agent session is worse than missing one notification. The depth limit of 8 and the
-`/dev/pts/*` whitelist are the boundaries that keep this search from dragging on or leaking
-OSC bytes into the wrong target (a log file, a pipe).
-
-**Codex hooks usually take step 1.** Codex starts each hook command through `$SHELL -lc`
+Codex starts each hook command through `$SHELL -lc`
 (`/bin/sh -lc` without `SHELL`) in a **new process group** of its own — not a new session —
 so the hook keeps Codex's controlling terminal and `/dev/tty` opens. A process group that is
 not the terminal's foreground group receives `SIGTTOU` when it writes while the terminal has
@@ -607,7 +588,7 @@ starts hooks: a login profile that prints to stdout puts that text where Codex r
 output, and the hook sees the environment the Codex process started with, not the tab's
 current one.
 
-**The dispatcher's emitter** (`mast-agent-hook.py`) follows the same two steps and adds what
+**The dispatcher's emitter** (`mast-agent-hook.py`) follows the same three steps and adds what
 a process racing an agent's own screen output needs:
 
 - `/dev/tty` is opened with `O_NOCTTY`; the pts fallback walks at most 8 ancestors, as above.
@@ -651,31 +632,32 @@ set -euo pipefail
 STATUS="${1:?usage: mast-notify.sh <mast:running|mast:needsInput|mast:idle> [body]}"
 BODY="${2:-}"
 
-# Write the OSC bytes to the real terminal device. This implements the two steps of the
-# "tty resolution discipline" above.
-#   1) /dev/tty — if a controlling TTY exists, this is the right answer.
-#   2) /proc ancestor chain — the hook process of Claude Code 2.1.226 has no controlling
-#      TTY, so 1) fails with ENXIO ("No such device or address"). In that case, walk up
-#      from itself through its parents and write to the /dev/pts/* that fd 0/1/2 of each
-#      process points at. The main Claude Code process is attached to mast's pts, so it
-#      is found a few hops up.
-# If neither works, give up silently — a failed notification must not break the Claude session.
+# agy가 명령마다 별도 제어 터미널을 만들 수 있어 탭 셸의 PTY를 먼저 찾는다.
+mast_emit_to_pts() {
+  local pid="$1" payload="$2" fd target
+  for fd in 0 1 2; do
+    target="$(readlink "/proc/$pid/fd/$fd" 2>/dev/null || true)"
+    [[ "$target" =~ ^/dev/pts/[0-9]+$ ]] || continue
+    if { printf '%s' "$payload" > "$target"; } 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 mast_emit() {
   local payload="$1"
 
+  if [[ "${MAST_SHELL_PID:-}" =~ ^[1-9][0-9]*$ ]] && mast_emit_to_pts "$MAST_SHELL_PID" "$payload"; then
+    return 0
+  fi
   if { printf '%s' "$payload" > /dev/tty; } 2>/dev/null; then
     return 0
   fi
 
-  local pid=$$ depth=0 fd target stat ppid
+  local pid=$$ depth=0 stat ppid
   while [[ "$pid" -gt 1 && "$depth" -lt 8 ]]; do
-    for fd in 0 1 2; do
-      target="$(readlink "/proc/$pid/fd/$fd" 2>/dev/null || true)"
-      [[ "$target" == /dev/pts/* ]] || continue
-      if { printf '%s' "$payload" > "$target"; } 2>/dev/null; then
-        return 0
-      fi
-    done
+    mast_emit_to_pts "$pid" "$payload" && return 0
     # /proc/<pid>/stat has the form "<pid> (<comm>) <state> <ppid> ...". comm can contain
     # spaces and parentheses, so cut from after the last ')' and read the ppid that
     # follows state.
@@ -1621,8 +1603,7 @@ hook. The step needs `python3` for the merge, but not Python 3.8: no dispatcher 
 - Unverified until a field run records them: whether Esc cancelling a turn fires `Stop`, and with
   which `terminationReason`; a `Stop` while background work goes on (`fullyIdle: false`), which
   still reports `idle`; hooks under `--dangerously-skip-permissions` and on the remote-control or
-  daemon paths; whether an edited hooks.json is picked up without restarting agy; and which path
-  the hook's write takes (`/dev/tty` or an ancestor pts).
+  daemon paths; whether an edited hooks.json is picked up without restarting agy; and which terminal the hook uses.
 
 ## Emitting title and cwd from the shell prompt (OSC 0 / OSC 7)
 
@@ -1657,7 +1638,7 @@ PROMPT_COMMAND="__mast_osc${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 
 1. Use `scripts/wsl/osc-test.sh` first to confirm "does an OSC written to /dev/tty reach the
    mast app" (OSC 777 is cases 7, 8, and 9). This script runs directly from the shell and
-   therefore has a tty, so it only takes step 1 — its purpose is to see whether the delivery
+   therefore has a tty — its purpose is to see whether the delivery
    path itself is alive.
 2. Read `~/.mast/setup.log`: each merged row (`added`, `wired`, `migrated`, `narrowed`) and
    every notice is there, and the markers `~/.mast/.setup-v31`, `.setup-v31-codex`, `.setup-v31-codex-notify`,

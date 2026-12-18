@@ -300,8 +300,25 @@ class Event(object):
         self.tool_use_id = ident(payload.get("tool_use_id"))
 
 
+def open_pts(pid, flags):
+    for fd in (0, 1, 2):
+        try:
+            target = os.readlink("/proc/%s/fd/%d" % (pid, fd))
+            if re.fullmatch(r"/dev/pts/[0-9]+", target):
+                return os.open(target, flags)
+        except OSError:
+            continue
+    return None
+
+
 def open_terminal():
     flags = os.O_WRONLY | os.O_NOCTTY | getattr(os, "O_CLOEXEC", 0)
+    # agy가 만든 중첩 PTY보다 Mast 탭 셸의 PTY를 우선한다.
+    shell_pid = os.environ.get("MAST_SHELL_PID", "")
+    if sys.platform == "linux" and re.fullmatch(r"[1-9][0-9]*", shell_pid):
+        descriptor = open_pts(shell_pid, flags)
+        if descriptor is not None:
+            return descriptor
     try:
         return os.open("/dev/tty", flags)
     except OSError:
@@ -331,16 +348,9 @@ def open_terminal():
     for _ in range(TTY_HOPS):
         if pid is None or pid <= 1:
             break
-        for fd in (0, 1, 2):
-            try:
-                target = os.readlink("/proc/%d/fd/%d" % (pid, fd))
-            except OSError:
-                continue
-            if target.startswith("/dev/pts/"):
-                try:
-                    return os.open(target, flags)
-                except OSError:
-                    continue
+        descriptor = open_pts(pid, flags)
+        if descriptor is not None:
+            return descriptor
         pid = parent_pid(pid)
     return None
 
