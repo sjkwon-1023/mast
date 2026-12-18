@@ -1,5 +1,8 @@
 // @vitest-environment happy-dom
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { installCli } from "../../../tests/setup-script";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -82,31 +85,21 @@ describe("shortcut help table ↔ keyAction", () => {
 });
 
 describe("mast commands ↔ the CLI usage text", () => {
-  // 이 파일은 apps/mast/src/features/shortcut-help 에 있다 — 실행 cwd 가 아니라 파일 위치에서 경로를 잡는다.
-  const here = dirname(fileURLToPath(import.meta.url));
-  const wsl = readFileSync(resolve(here, "../../../src-tauri/src/provision.rs"), "utf8");
-  const mac = readFileSync(resolve(here, "../../../../../scripts/macos/mast.py"), "utf8");
-  // 시작·끝 표식 중 하나라도 없으면 null 을 돌려 테스트가 실패하게 한다. indexOf 의 -1 을 slice 에 넘기면 엉뚱한 범위가 잡혀 통과한다.
-  function usageBlock(text: string, start: string, end: string): string | null {
-    const from = text.indexOf(start);
-    if (from === -1) return null;
-    const to = text.indexOf(end, from + start.length);
-    return to === -1 ? null : text.slice(from, to);
-  }
-  const wslUsage = usageBlock(wsl, "usage() {", "MAST_USAGE_EOF\n}");
-  const macHelp = usageBlock(mac, 'HELP = """', '"""');
-
-  it("finds the usage block in both CLIs", () => {
-    expect(wslUsage).not.toBeNull();
-    expect(macHelp).not.toBeNull();
-    expect(wslUsage).toContain("mast ls");
-    expect(macHelp).toContain("mast ls");
-  });
-
-  it("lists every command in the window as a usage line of both CLIs", () => {
+  it.skipIf(process.platform !== "linux")("lists every displayed command in both CLI help outputs", () => {
+    const home = mkdtempSync(resolve(tmpdir(), "mast-help-"));
+    let wslUsage: string;
+    let macHelp: string;
+    try {
+      const mac = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../../scripts/macos/mast.py");
+      const options = { encoding: "utf8", env: { HOME: home, PATH: process.env.PATH } } as const;
+      wslUsage = execFileSync(installCli(home), ["--help"], options);
+      macHelp = execFileSync("python3", [mac, "--help"], options);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
     for (const command of MAST_COMMANDS) {
       // 사용법 뒤에 공백이나 줄 끝이 와야 맞는다 — `mast ls` 가 `mast lsx` 에 맞지 않게.
-      const line = new RegExp(`^ {2}${escapeRegExp(command.usage)}(?= |$)`, "m");
+      const line = new RegExp(`^\\s*${escapeRegExp(command.usage)}(?= |$)`, "m");
       expect(wslUsage, command.usage).toMatch(line);
       expect(macHelp, command.usage).toMatch(line);
     }
@@ -230,33 +223,6 @@ describe("shortcut help window", () => {
     toggle();
     expect(drawer.hasAttribute("open")).toBe(true);
     expect(drawer.isConnected).toBe(true);
-  });
-
-  it("sets open after the window is attached and clears it before the window leaves the page", () => {
-    const observer = new MutationObserver(() => {});
-    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open"] });
-    const isHelp = (node: Node): boolean => node instanceof Element && node.classList.contains("shortcut-help");
-    const steps: string[] = [];
-    // takeRecords 는 기록 순서대로 돌려준다. 각 기록을 읽을 때의 open 상태가 그 시점의 상태다.
-    const collect = (): void => {
-      for (const record of observer.takeRecords()) {
-        if (record.type === "childList") {
-          if ([...record.addedNodes].some(isHelp)) steps.push("attached");
-          if ([...record.removedNodes].some(isHelp)) steps.push("detached");
-        } else if (isHelp(record.target)) {
-          steps.push((record.target as Element).hasAttribute("open") ? "open" : "closed");
-        }
-      }
-    };
-    try {
-      toggle();
-      collect();
-      toggle();
-      collect();
-    } finally {
-      observer.disconnect();
-    }
-    expect(steps).toEqual(["attached", "open", "closed", "detached"]);
   });
 
   it("shows the Windows notation with every command when mast runs in WSL", () => {

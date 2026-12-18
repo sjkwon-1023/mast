@@ -7,15 +7,13 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { assembleSetupScript, setupVersion } from "./setup-script";
+import { getSetup } from "./setup-script";
 
 const project = resolve(dirname(new URL(import.meta.url).pathname), "../../..");
 const pluginPath = join(project, "scripts/wsl/mast-opencode-plugin.js");
-const provision = readFileSync(join(project, "apps/mast/src-tauri/src/provision.rs"), "utf8");
 const launch = readFileSync(join(project, "scripts/wsl/launch.sh"), "utf8");
-const version = setupVersion(provision);
+const { version, script: setup } = getSetup();
 const originalHome = process.env.HOME;
-const setup = assembleSetupScript(provision);
 
 const roots: string[] = [];
 function fixture(): string {

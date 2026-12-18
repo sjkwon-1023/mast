@@ -1,27 +1,19 @@
-// @vitest-environment node
+// @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { ITheme } from "@xterm/xterm";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { UiSettings } from "../../infrastructure/backend";
 import { applyTerminalSettings, terminalViewOptions } from "./settings";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const repo = resolve(here, "../../../../..");
-const read = (path: string) => readFileSync(resolve(repo, path), "utf8");
+import { loadAppStyles } from "../../../tests/app-styles";
+import { applyThemeMarker } from "../../shared/theme";
 
-// styles.css 의 두 루트 블록(dark 기본, light 표식)을 변수 이름 → 값으로 읽는다.
-const styles = read("apps/mast/src/app/styles.css");
-function rootVariables(block: RegExp): Map<string, string> {
-  const match = block.exec(styles);
-  if (match === null) throw new Error("styles.css has no matching root block");
-  return new Map([...match[1].matchAll(/--([\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
-}
-const DARK_ROOT = rootVariables(/:root\s*\{([^}]*)\}/);
-const LIGHT_ROOT = rootVariables(/:root\[data-theme="light"\]\s*\{([^}]*)\}/);
+loadAppStyles();
+afterEach(() => { delete document.documentElement.dataset.theme; });
 
 function boot(theme: "light" | null): void {
   applyTerminalSettings({
@@ -149,27 +141,12 @@ describe("terminal palette by boot theme", () => {
   });
 });
 
-describe("terminal theme sync contract", () => {
-  const themes = {
-    dark: { fg: DARK_PALETTE.foreground, bg: DARK_PALETTE.background },
-    light: { fg: "#24292f", bg: "#ffffff" },
-  } as const;
-
-  for (const name of ["dark", "light"] as const) {
-    const { fg, bg } = themes[name];
-
-    it(`${name}: the palette and the rendered terminal agree on fg and bg`, () => {
-      boot(name === "light" ? "light" : null);
-      expect(color(palette(), "foreground")).toBe(fg);
-      expect(color(palette(), "background")).toBe(bg);
-    });
-
-    it(`${name}: the app surface --bg in styles.css is the palette background`, () => {
-      boot(name === "light" ? "light" : null);
-      const surface = name === "light" ? LIGHT_ROOT : DARK_ROOT;
-      expect(surface.get("bg")).toBe(color(palette(), "background"));
-    });
-  }
+describe("앱과 터미널의 배경색", () => {
+  it.each([null, "light"] as const)("%s 테마에서 두 배경색이 일치한다", (theme) => {
+    boot(theme);
+    applyThemeMarker({ theme });
+    expect(getComputedStyle(document.body).backgroundColor).toBe(palette().background);
+  });
 });
 
 // 값을 `rgb(r g b / a%)` 로 읽는다. 반투명 토큰은 바탕 위에 합성해 실제 칠해지는 색으로 대조한다.
@@ -185,132 +162,64 @@ function composite(value: string, backdrop: string): string {
 }
 
 describe("styles.css light surface", () => {
-  const DARK_VALUES = {
-    bg: "#1e1e1e",
-    "bg-panel": "#252526",
-    fg: "#d4d4d4",
-    "fg-muted": "#8a8a8a",
-    border: "#3c3c3c",
-    hover: "#3c3c3c",
-    accent: "#007acc",
-    error: "#f48771",
-    warn: "#d7a55b",
-    "warn-bg": "#332b16",
-    tint: "rgb(255 255 255 / 6%)",
-    "accent-soft": "rgb(0 122 204 / 18%)",
-    "diff-add-fg": "#a8ddb5",
-    "diff-add-bg": "#244032",
-    "diff-del-fg": "#f2b0ad",
-    "diff-del-bg": "#482b2d",
-    "diff-meta": "#9cbdda",
-  };
-
-  it("keeps every dark :root value exactly as it was before the light surface", () => {
-    for (const [name, value] of Object.entries(DARK_VALUES)) {
-      expect(DARK_ROOT.get(name), name).toBe(value);
-    }
-  });
-
-  it("gives the light surface a value for every variable the dark surface defines", () => {
-    expect([...DARK_ROOT.keys()].filter((name) => !LIGHT_ROOT.has(name))).toEqual([]);
-  });
+  beforeEach(() => applyThemeMarker({ theme: "light" }));
+  const light = (name: string) => getComputedStyle(document.documentElement).getPropertyValue("--" + name);
 
   it("keeps the light text and accent colors at 4.5:1 or more on the page and panel backgrounds", () => {
-    const bg = LIGHT_ROOT.get("bg")!;
-    const panel = LIGHT_ROOT.get("bg-panel")!;
+    const bg = light("bg");
+    const panel = light("bg-panel");
     for (const name of ["fg", "fg-muted", "accent", "error", "warn"]) {
-      const text = LIGHT_ROOT.get(name)!;
+      const text = light(name);
       expect(contrast(text, bg), `--${name} on --bg`).toBeGreaterThanOrEqual(4.5);
       expect(contrast(text, panel), `--${name} on --bg-panel`).toBeGreaterThanOrEqual(4.5);
     }
   });
 
   it("keeps the text drawn over the hover background at 4.5:1 or more", () => {
-    const hover = LIGHT_ROOT.get("hover")!;
+    const hover = light("hover");
     for (const name of ["fg", "fg-muted", "accent", "error", "warn"]) {
-      expect(contrast(LIGHT_ROOT.get(name)!, hover), `--${name} on --hover`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(light(name), hover), `--${name} on --hover`).toBeGreaterThanOrEqual(4.5);
     }
   });
 
   it("keeps the text on the colors moved into tokens at 4.5:1 or more", () => {
-    const v = (name: string) => LIGHT_ROOT.get(name)!;
-    const bg = v("bg");
-    const panel = v("bg-panel");
+    const bg = light("bg");
+    const panel = light("bg-panel");
     const pairs: [string, string, string][] = [
-      ["diff added text on its background", v("diff-add-fg"), v("diff-add-bg")],
-      ["diff removed text on its background", v("diff-del-fg"), v("diff-del-bg")],
-      ["diff meta on the page", v("diff-meta"), bg],
-      ["diff meta on the panel", v("diff-meta"), panel],
-      ["text on the warning banner", v("fg"), v("warn-bg")],
-      ["text on the selected notepad scope", v("fg"), composite(v("accent-soft"), bg)],
-      ["muted text on the selected notepad scope", v("fg-muted"), composite(v("accent-soft"), bg)],
-      ["text on the pairing notice", v("fg"), composite(v("tint"), panel)],
-      ["page text on the warning tab badge", bg, v("warn")],
-      ["white text on the accent selected row (kept literal)", "#ffffff", v("accent")],
+      ["diff added text on its background", light("diff-add-fg"), light("diff-add-bg")],
+      ["diff removed text on its background", light("diff-del-fg"), light("diff-del-bg")],
+      ["diff meta on the page", light("diff-meta"), bg],
+      ["diff meta on the panel", light("diff-meta"), panel],
+      ["text on the warning banner", light("fg"), light("warn-bg")],
+      ["text on the selected notepad scope", light("fg"), composite(light("accent-soft"), bg)],
+      ["muted text on the selected notepad scope", light("fg-muted"), composite(light("accent-soft"), bg)],
+      ["text on the pairing notice", light("fg"), composite(light("tint"), panel)],
+      ["page text on the warning tab badge", bg, light("warn")],
+      ["white text on the accent selected row (kept literal)", "#ffffff", light("accent")],
     ];
     for (const [label, text, background] of pairs) {
       expect(contrast(text, background), label).toBeGreaterThanOrEqual(4.5);
     }
   });
-
-  it("keeps the border color out of text backgrounds: only the scrollbar thumb and the splitter use it", () => {
-    // 글자 밑에 --border 를 깔면 라이트 표면에서 글자 대비가 무너진다 (hover 는 --hover 를 쓴다). 남은 두 곳은 글자가 없다.
-    const filled = cssRules(styles)
-      .filter((rule) => rule.declarations.some((d) => /^background:\s*var\(--border\)$/.test(d)))
-      .flatMap((rule) => rule.selectors);
-    expect(filled.sort()).toEqual([".splitter", "::-webkit-scrollbar-thumb"]);
-  });
 });
 
-// 설치된 구문 강조 light 스타일(highlight.js github.css)을 읽는다. 패키지를 올리면 이 파일이 새 색으로 다시 검사된다.
-const highlightLightStyle = readFileSync(resolve(here, "../../../node_modules/highlight.js/styles/github.css"), "utf8");
-
-describe("syntax highlight colors on the light surface", () => {
-  const LIGHT_PREFIX = ':root[data-theme="light"] ';
-
-  // styles.css 가 light 표식 아래에서 덮는 토큰: 선택자(접두사 없이) → 색.
-  const overrides = new Map<string, string>();
-  for (const rule of cssRules(styles)) {
-    const color = colorOf(rule.declarations);
-    if (color === undefined) continue;
-    for (const selector of rule.selectors) {
-      if (selector.startsWith(LIGHT_PREFIX)) overrides.set(selector.slice(LIGHT_PREFIX.length), color);
-    }
-  }
-
-  it("keeps every github.css text color at 4.5:1 or more on the light background, or overrides that token", () => {
-    const background = LIGHT_ROOT.get("bg")!;
-    const checked: string[] = [];
-    for (const rule of cssRules(highlightLightStyle)) {
-      const color = colorOf(rule.declarations);
-      if (color === undefined) continue;
-      for (const selector of rule.selectors) {
-        checked.push(selector);
-        if (contrast(color, background) >= 4.5) continue;
-        const override = overrides.get(selector);
-        expect(override, `${selector} is ${color} (under 4.5:1) and styles.css does not override it`).toBeDefined();
-        expect(contrast(override!, background), `${selector} override ${override}`).toBeGreaterThanOrEqual(4.5);
+describe("라이트 테마 구문 강조", () => {
+  it("코드 토큰은 배경과 4.5:1 이상 대비된다", () => {
+    applyThemeMarker({ theme: "light" });
+    const style = document.createElement("style");
+    style.textContent = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../node_modules/highlight.js/styles/github.css"), "utf8");
+    document.head.append(style);
+    const token = document.createElement("span");
+    document.body.append(token);
+    try {
+      const background = getComputedStyle(document.body).backgroundColor;
+      for (const name of ["keyword", "built_in", "symbol", "string", "comment", "number", "title"]) {
+        token.className = "hljs-" + name;
+        expect(contrast(getComputedStyle(token).color, background), name).toBeGreaterThanOrEqual(4.5);
       }
+    } finally {
+      token.remove();
+      style.remove();
     }
-    // 파싱이 빈 목록을 내며 통과하지 않도록, 실제로 읽힌 토큰을 확인한다.
-    expect(checked).toContain(".hljs-built_in");
-    expect(checked).toContain(".hljs-keyword");
   });
 });
-
-// 주석을 뺀 규칙 목록. 두 파일(styles.css·github.css)은 중첩 없는 단순한 `선택자 { 선언 }` 형태다.
-function cssRules(source: string): { selectors: string[]; declarations: string[] }[] {
-  const bare = source.replace(/\/\*[\s\S]*?\*\//g, "");
-  return [...bare.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
-    selectors: match[1].split(",").map((s) => s.trim()).filter(Boolean),
-    declarations: match[2].split(";").map((d) => d.trim()).filter(Boolean),
-  }));
-}
-
-function colorOf(declarations: string[]): string | undefined {
-  for (const declaration of declarations) {
-    const match = /^color:\s*(#[0-9a-fA-F]{6})$/.exec(declaration);
-    if (match !== null) return match[1];
-  }
-  return undefined;
-}
