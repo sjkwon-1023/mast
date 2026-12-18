@@ -241,8 +241,8 @@ const POWERSHELL_INTEGRATION: &str = include_str!("../../../../scripts/win/power
 /// 들어가 한 글자가 약 2.7자를 차지하므로, 주석까지 실으면 작업 폴더에 남는 길이가 크게 줄어든다
 /// ([`WINDOWS_COMMAND_LINE_LIMIT`]). 스크립트에는 here-string 이나 블록 주석이 없어 줄 단위로 빼도 뜻이 같다.
 #[cfg(windows)]
-fn powershell_integration_body() -> String {
-    POWERSHELL_INTEGRATION
+fn powershell_integration_body(source: &str) -> String {
+    source
         .lines()
         .filter(|line| {
             let code = line.trim_start();
@@ -274,7 +274,7 @@ fn powershell_spawn_spec(
         ps_literal(bin_dir),
         ps_literal(cwd),
         ps_literal(if auto_resume { "1" } else { "" }),
-        powershell_integration_body(),
+        powershell_integration_body(POWERSHELL_INTEGRATION),
     );
     let args = vec![
         "-NoLogo".to_string(),
@@ -940,21 +940,16 @@ mod tests {
         let expected_head =
             "$MastTab = '7'\n$MastBin = 'C:\\Apps\\mast\\bin'\n$MastCwd = 'C:\\proj'\n$MastAutoResume = ''\n";
         assert!(script.starts_with(expected_head), "{script}");
-        assert!(script.ends_with(&powershell_integration_body()));
+        assert_eq!(&script[expected_head.len()..], powershell_integration_body(POWERSHELL_INTEGRATION));
     }
 
-    /// 명령줄에는 주석과 빈 줄을 뺀 본문만 실리고, 코드 줄은 순서와 들여쓰기까지 그대로다.
     #[test]
     fn powershell_script_drops_only_comment_and_blank_lines() {
-        let body = powershell_integration_body();
-        let source_code: Vec<&str> = POWERSHELL_INTEGRATION
-            .lines()
-            .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
-            .collect();
-        assert_eq!(body.lines().collect::<Vec<_>>(), source_code);
-        assert!(body.ends_with('\n'));
-        assert!(body.contains("function global:prompt {"));
-        assert!(body.trim_end().ends_with("MastResumeAtStart"));
+        let source = "# header\r\n  # comment\r\n\r\n  \t\n  $tag = '#42'\nWrite-Output $tag # keep";
+        assert_eq!(
+            powershell_integration_body(source),
+            "  $tag = '#42'\nWrite-Output $tag # keep\n"
+        );
     }
 
     /// 드라이브 경로가 아닌 작업 폴더(WSL 경로·모드 전환 잔여물)는 넘기지 않고, 탭 id 가 없으면 빈 값이다.

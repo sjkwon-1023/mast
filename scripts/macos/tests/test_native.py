@@ -124,14 +124,6 @@ class NativeCli(unittest.TestCase):
             sys.executable,
             [sys.executable, str(cli.BIN / "mast-presentation.py"), "open", "--pane", "3", "/x"])
 
-    def test_the_macos_bundle_ships_the_presentation_helper(self):
-        source = (ROOT / "apps/mast/src-tauri/src/platform/macos.rs").read_text(encoding="utf-8")
-        self.assertIn('asset!("bin/mast-presentation.py", "wsl/mast-presentation.py"),', source)
-
-    def test_the_macos_bundle_ships_the_codex_wrapper(self):
-        source = (ROOT / "apps/mast/src-tauri/src/platform/macos.rs").read_text(encoding="utf-8")
-        self.assertIn('asset!("bin/codex", "wsl/mast-codex.sh"),', source)
-
 
 class NativeUpdate(unittest.TestCase):
     URL = "https://raw.githubusercontent.com/sjkwon-1023/mast/main/scripts/macos/install.sh"

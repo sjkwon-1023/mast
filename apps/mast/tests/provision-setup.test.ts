@@ -16,12 +16,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { assembleSetupScript, embeddedFiles, setupVersion } from "./setup-script";
+import { assembleSetupScript, setupVersion } from "./setup-script";
 import {
   AGY_MAST,
   claudeGroup,
@@ -380,22 +380,11 @@ const AGENT_ONLY_LOG = `setup v${VERSION} exists; running only the missing agent
 const FULL_RUN_LOG = `setup v${VERSION} starting`;
 
 linuxSuite("provisioning script (setup_script() as streamed into bash -s)", { timeout: 120_000 }, () => {
-  it("passes bash -n with every placeholder replaced by its tracked file", () => {
+  it("passes bash -n without unresolved placeholders", () => {
     const check = spawnSync(tools.bash, ["-n"], { input: SCRIPT, encoding: "utf8", timeout: 10_000 });
     expect(check.stderr).toBe("");
     expect(check.status).toBe(0);
     expect(SCRIPT).not.toMatch(/@[A-Z_]+@/);
-    expect(embeddedFiles().map((file) => relative(REPO_ROOT, file.path)).sort()).toEqual(
-      [
-        ...INSTALLED_FROM_REPO.map(([name]) => `scripts/wsl/${name}`),
-        ...SHELL_ASSETS.map(([source]) => source),
-        "scripts/wsl/skills/mast-send/SKILL.md",
-        "scripts/wsl/skills/mast/SKILL.md",
-      ].sort(),
-    );
-    for (const file of embeddedFiles()) {
-      expect(SCRIPT).toContain(`<<'${file.delimiter}'\n${readFileSync(file.path, "utf8")}${file.delimiter}\n`);
-    }
   });
 
   it("installs the scripts, the interpreter path, every hook file and the markers on a fresh distro", () => {

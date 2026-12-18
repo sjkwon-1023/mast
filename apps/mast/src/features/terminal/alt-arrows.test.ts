@@ -158,10 +158,9 @@ describe("Alt+방향키 전달", () => {
   it("실제 배선: window capture 는 Alt+Shift 만 pane 이동으로 소비하고 Shift 없는 Alt+방향키는 터미널에 넘긴다", async () => {
     const view = await attachedView();
     const term = termOf(view);
-    const add = vi.spyOn(window, "addEventListener");
     const snapshot = structuredClone(snapshotJson) as unknown as StateSnapshot;
     const dispatchUI = vi.fn(async () => null);
-    installNavKeys({
+    const uninstall = installNavKeys({
       getSnapshot: () => snapshot,
       paneRects: () => [
         { pane: 2, x: 0, y: 0, w: 600, h: 400 },
@@ -172,8 +171,6 @@ describe("Alt+방향키 전달", () => {
       renameWorkspace: vi.fn(),
       closeWorkspace: vi.fn(),
     });
-    const call = add.mock.calls.find(([type]) => type === "keydown")!;
-    const listener = call[1] as EventListener;
     try {
       // Alt+Shift+오른쪽: nav 가 capture 에서 소비하고 인접 pane 으로 포커스를 옮긴다.
       term.textarea!.dispatchEvent(arrowEvent("ArrowRight", { altKey: true, shiftKey: true }));
@@ -186,8 +183,7 @@ describe("Alt+방향키 전달", () => {
         expect(h.writeStdin).toHaveBeenCalledWith(7, "\x1b[1;3A");
       });
     } finally {
-      window.removeEventListener("keydown", listener, { capture: true });
-      add.mockRestore();
+      uninstall();
       view.dispose();
     }
   });

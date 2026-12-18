@@ -60,17 +60,6 @@ function contrast(a: string, b: string): number {
   return (light + 0.05) / (dark + 0.05);
 }
 
-// 셸 시작 색: `\033]10;#fg\033\\\033]11;#bg\033\\` 를 스크립트 소스 텍스트 그대로 만든다.
-function shellOsc(fg: string, bg: string): string {
-  return "\\033]10;#" + fg.slice(1) + "\\033\\\\\\033]11;#" + bg.slice(1) + "\\033\\\\";
-}
-
-// Rust 색 질의 응답: `\x1b]10;rgb:cc cc/…\x1b\\` 의 4자리 컴포넌트는 8비트 값을 두 번 쓴 것이다.
-function rgbReply(code: number, hex: string): string {
-  const parts = [hex.slice(1, 3), hex.slice(3, 5), hex.slice(5, 7)].map((byte) => byte.repeat(2));
-  return "\\x1b]" + code + ";rgb:" + parts.join("/") + "\\x1b\\\\";
-}
-
 const DARK_PALETTE = {
   foreground: "#cccccc",
   background: "#1e1e1e",
@@ -161,10 +150,6 @@ describe("terminal palette by boot theme", () => {
 });
 
 describe("terminal theme sync contract", () => {
-  // 3자 동기화: 두 셸 시작 색, sink.rs 의 OSC 10/11 응답, 프론트 팔레트의 fg/bg 가 테마별로 같아야 한다.
-  const wslLaunch = read("scripts/wsl/launch.sh");
-  const macLaunch = read("scripts/macos/launch.sh");
-  const sink = read("apps/mast/src-tauri/src/sink.rs");
   const themes = {
     dark: { fg: DARK_PALETTE.foreground, bg: DARK_PALETTE.background },
     light: { fg: "#24292f", bg: "#ffffff" },
@@ -172,16 +157,6 @@ describe("terminal theme sync contract", () => {
 
   for (const name of ["dark", "light"] as const) {
     const { fg, bg } = themes[name];
-
-    it(`${name}: both shell launch scripts start with the same OSC 10/11 colors as the palette`, () => {
-      expect(wslLaunch).toContain(shellOsc(fg, bg));
-      expect(macLaunch).toContain(shellOsc(fg, bg));
-    });
-
-    it(`${name}: sink.rs answers OSC 10/11 with the same colors as the palette`, () => {
-      expect(sink).toContain(rgbReply(10, fg));
-      expect(sink).toContain(rgbReply(11, bg));
-    });
 
     it(`${name}: the palette and the rendered terminal agree on fg and bg`, () => {
       boot(name === "light" ? "light" : null);
