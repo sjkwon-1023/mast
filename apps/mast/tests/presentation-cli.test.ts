@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { assembleSetupScript } from "./setup-script";
+import { installCli } from "./setup-script";
 
 const WSL_SCRIPTS = fileURLToPath(new URL("../../../scripts/wsl", import.meta.url));
 const HELPER = join(WSL_SCRIPTS, "mast-presentation.py");
@@ -133,25 +133,9 @@ function reply(text: string): string {
   return `REPLY = ${JSON.stringify(text)}\n`;
 }
 
-// 조립된 bash CLI 본문만 꺼낸다. provision-setup.test.ts 의 cliHeredoc 과 같은 추출 방식이다.
-function assembledCli(): string {
-  const script = assembleSetupScript();
-  const opener = "<<'MAST_CLI_EOF'\n";
-  const begin = script.indexOf(opener) + opener.length;
-  const end = script.indexOf("\nMAST_CLI_EOF\n", begin);
-  return script.slice(begin, end + 1);
-}
-
-// 설치 결과와 같은 배치: ~/.mast/bin 에 조립된 mast 와 그것이 부르는 helper 들을 둔다.
 function installedHome(name: string): { home: string; cli: string } {
   const home = mkdtempSync(join(ROOT, `${name}-`));
-  const bin = join(home, ".mast", "bin");
-  mkdirSync(bin, { recursive: true });
-  for (const file of ["mast-presentation.py", "mast-browser.py", "mast-agent-hook.py"]) {
-    copyFileSync(join(WSL_SCRIPTS, file), join(bin, file));
-  }
-  const cli = join(bin, "mast");
-  writeFileSync(cli, assembledCli(), { mode: 0o755 });
+  const cli = installCli(home);
   return { home, cli };
 }
 

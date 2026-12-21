@@ -47,7 +47,8 @@ const REPEAT_CONSUMED: ReadonlySet<KeyAction["type"]> = new Set([
 ]);
 
 // 가로채기 목록의 키는 대상이 없어도 소비한다. capture로 xterm보다 먼저 처리한다.
-export function installNavKeys(context: NavigationContext, mac = IS_MAC): void {
+export function installNavKeys(context: NavigationContext, mac = IS_MAC): () => void {
+  const controller = new AbortController();
   window.addEventListener(
     "keydown",
     (ev) => {
@@ -70,8 +71,9 @@ export function installNavKeys(context: NavigationContext, mac = IS_MAC): void {
       if (ev.repeat && REPEAT_CONSUMED.has(action.type)) return;
       runNavAction(context, action);
     },
-    { capture: true },
+    { capture: true, signal: controller.signal },
   );
+  return () => controller.abort();
 }
 
 // 매 입력마다 최신 스냅샷을 읽고, 실제 명령은 UI의 오류 표시·포커스 보상 경로를 탄다.

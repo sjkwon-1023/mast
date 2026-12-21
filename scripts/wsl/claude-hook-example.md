@@ -300,7 +300,7 @@ fails the file is left untouched. Without `tomllib` (e.g. Ubuntu 22.04's Python 
 *insertion* is refused entirely, but the legacy-line *replacement* still proceeds unverified —
 it swaps one known line in place, no position guessing involved.
 
-The installer lives in `apps/mast/src-tauri/src/provision.rs`. The copies it embeds are
+The installer lives in `apps/mast/src-tauri/src/provision/script.rs`. The copies it embeds are
 **byte-identical** to their sources — the "Example hook script" below,
 `scripts/wsl/skills/mast-send/SKILL.md`, and the `scripts/wsl/` files of steps 4 and 6: change
 both halves together. `apps/mast/tests/hook-example.test.ts` checks the first two, and that this
@@ -618,7 +618,7 @@ its stdout *is* the PTY, so neither a redirect nor a fallback is needed.)
 auto-provisioning installs this same text at. A hand install belongs there too: the settings
 below name that path, and a hook still pointing at an older manual copy such as
 `~/.claude/hooks/mast-notify.sh` is migrated onto it (see the migration table above). The block
-below is the canonical source for the copy embedded in `apps/mast/src-tauri/src/provision.rs`
+below is the canonical source for the copy embedded in `apps/mast/src-tauri/src/provision/script.rs`
 (**keep the two byte-identical**):
 
 ```bash
@@ -1163,7 +1163,7 @@ the payload as a single JSON object appended as the **final argv element** — n
 Since setup v16 it is no longer Codex's only signal: the [hooks](#codex-hooks--codexhooksjson)
 report running, needs input and idle as they happen. `notify` stays for what the hooks cannot
 do — the resume hint — and as a gated fallback idle. `~/.mast/bin/mast-codex-notify.sh` is that
-program; its source is the `provision.rs` heredoc, and this section is its contract. Given `$1`:
+program; its source is the `provision/script.rs` heredoc, and this section is its contract. Given `$1`:
 
 1. **Reads two fields with jq, defensively.** `thread-id` and `last-assistant-message`, falling
    back to `thread_id` / `last_assistant_message` (the payload has been serialized both kebab-

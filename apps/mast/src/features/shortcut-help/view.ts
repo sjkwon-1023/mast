@@ -19,7 +19,7 @@ interface ShortcutHelpRow {
   wslOnly?: boolean;
 }
 
-/** `mast` 명령 한 줄. `usage` 는 CLI 사용법 문구와 글자 그대로 맞춘다 (테스트가 provision.rs·mast.py 와 대조한다). */
+/** `mast` 명령 한 줄. `usage` 는 CLI 사용법 문구와 글자 그대로 맞춘다 (테스트가 두 CLI의 도움말 출력과 대조한다). */
 interface MastCommandRow {
   usage: string;
   label: string;

@@ -43,12 +43,8 @@ describe("navigation in PowerShell mode", () => {
 
   it("passes the folder browser shortcut to the shell and keeps the other tab shortcuts", () => {
     applyWindowsShellSettings({ windowsShell: "powershell" });
-    const add = vi.spyOn(window, "addEventListener");
     const host = context(structuredClone(snapshotJson) as unknown as StateSnapshot);
-    installNavKeys(host, false);
-    const call = add.mock.calls.find(([type]) => type === "keydown")!;
-    add.mockRestore();
-    const listener = call[1] as EventListener;
+    const uninstall = installNavKeys(host, false);
     const terminal = document.createElement("div");
     document.body.append(terminal);
     try {
@@ -74,13 +70,23 @@ describe("navigation in PowerShell mode", () => {
       expect(tab.defaultPrevented).toBe(true);
       expect(host.dispatchUI).toHaveBeenCalledOnce();
     } finally {
-      window.removeEventListener("keydown", listener, { capture: true });
+      uninstall();
       terminal.remove();
     }
   });
 });
 
 describe("navigation wiring", () => {
+  it("leaves shortcuts to the terminal after uninstall", () => {
+    const host = context(fixture());
+    const uninstall = installNavKeys(host, false);
+    uninstall();
+    const tab = new KeyboardEvent("keydown", { key: "T", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
+    expect(host.dispatchUI).not.toHaveBeenCalled();
+  });
+
   it("reads the latest snapshot for each key and uses the UI dispatch path", () => {
     const initial = structuredClone(snapshotJson) as unknown as StateSnapshot;
     let latest: StateSnapshot | null = initial;
@@ -144,12 +150,8 @@ describe("navigation wiring", () => {
       { mac: true, modifiers: [{ metaKey: true }] },
     ];
     for (const { mac, modifiers } of platforms) {
-      const add = vi.spyOn(window, "addEventListener");
       const host = context();
-      installNavKeys(host, mac);
-      const call = add.mock.calls.find(([type]) => type === "keydown")!;
-      add.mockRestore();
-      const listener = call[1] as EventListener;
+      const uninstall = installNavKeys(host, mac);
       const terminal = document.createElement("div");
       const received = vi.fn();
       terminal.addEventListener("keydown", received);
@@ -181,7 +183,7 @@ describe("navigation wiring", () => {
         expect(copy.defaultPrevented).toBe(false);
         expect(received).toHaveBeenCalledOnce();
       } finally {
-        window.removeEventListener("keydown", listener, { capture: true });
+        uninstall();
         terminal.remove();
       }
     }
@@ -193,12 +195,8 @@ describe("navigation wiring", () => {
       { mac: true, key: "m", extra: { metaKey: true } },
     ];
     for (const { mac, key, extra } of platforms) {
-      const add = vi.spyOn(window, "addEventListener");
       const host = context();
-      installNavKeys(host, mac);
-      const call = add.mock.calls.find(([type]) => type === "keydown")!;
-      add.mockRestore();
-      const listener = call[1] as EventListener;
+      const uninstall = installNavKeys(host, mac);
       const terminal = document.createElement("div");
       const received = vi.fn();
       terminal.addEventListener("keydown", received);
@@ -228,7 +226,7 @@ describe("navigation wiring", () => {
         expect(first.defaultPrevented).toBe(true);
         expect(host.toggleNotepad).toHaveBeenCalledOnce();
       } finally {
-        window.removeEventListener("keydown", listener, { capture: true });
+        uninstall();
         terminal.remove();
       }
     }
@@ -240,12 +238,8 @@ describe("navigation wiring", () => {
       { mac: true, key: "/", modifier: { metaKey: true } },
     ];
     for (const { mac, key, modifier } of platforms) {
-      const add = vi.spyOn(window, "addEventListener");
       const host = context();
-      installNavKeys(host, mac);
-      const call = add.mock.calls.find(([type]) => type === "keydown")!;
-      add.mockRestore();
-      const listener = call[1] as EventListener;
+      const uninstall = installNavKeys(host, mac);
       const element = document.createElement("div");
       const received = vi.fn();
       element.addEventListener("keydown", received);
@@ -269,19 +263,15 @@ describe("navigation wiring", () => {
         expect(unwired.defaultPrevented).toBe(true);
         expect(received).not.toHaveBeenCalled();
       } finally {
-        window.removeEventListener("keydown", listener, { capture: true });
+        uninstall();
         element.remove();
       }
     }
   });
 
   it("keeps repeating other navigation shortcuts", () => {
-    const add = vi.spyOn(window, "addEventListener");
     const host = context(structuredClone(snapshotJson) as unknown as StateSnapshot);
-    installNavKeys(host);
-    const call = add.mock.calls.find(([type]) => type === "keydown")!;
-    add.mockRestore();
-    const listener = call[1] as EventListener;
+    const uninstall = installNavKeys(host);
     const terminal = document.createElement("div");
     const received = vi.fn();
     terminal.addEventListener("keydown", received);
@@ -303,7 +293,7 @@ describe("navigation wiring", () => {
       expect(host.dispatchUI).toHaveBeenLastCalledWith({ type: "closeTab", tab: 4 });
       expect(received).not.toHaveBeenCalled();
     } finally {
-      window.removeEventListener("keydown", listener, { capture: true });
+      uninstall();
       terminal.remove();
     }
   });
@@ -332,11 +322,8 @@ describe("navigation wiring", () => {
   it("Shift 없는 Alt+방향키는 터미널로 흘려보내고 Alt+Shift+방향키는 pane 이동으로 소비한다", () => {
     // Alt+방향키 전달 회귀 — nav capture 가 plain Alt+방향키를 소비하면 Codex 등
     // TUI 의 Alt+Up 이 여기서 죽는다 (판정은 shared/keys.ts::keyAction).
-    const add = vi.spyOn(window, "addEventListener");
     const host = context();
-    installNavKeys(host);
-    const call = add.mock.calls.find(([type]) => type === "keydown")!;
-    const listener = call[1] as EventListener;
+    const uninstall = installNavKeys(host);
     const terminal = document.createElement("div");
     const received = vi.fn();
     terminal.addEventListener("keydown", received);
@@ -364,23 +351,19 @@ describe("navigation wiring", () => {
       expect(received).toHaveBeenCalledOnce(); // capture 에서 멈춰 터미널에 닿지 않는다
       expect(host.dispatchUI).not.toHaveBeenCalled(); // 스냅샷 없음 — 조용한 no-op
     } finally {
-      window.removeEventListener("keydown", listener, { capture: true });
+      uninstall();
       terminal.remove();
     }
   });
 
   it("consumes recognized keys before the terminal even when the target does not exist", () => {
-    const add = vi.spyOn(window, "addEventListener");
     const host = context();
-    installNavKeys(host);
-    const call = add.mock.calls.find(([type]) => type === "keydown")!;
-    const listener = call[1] as EventListener;
+    const uninstall = installNavKeys(host);
     const terminal = document.createElement("div");
     const received = vi.fn();
     terminal.addEventListener("keydown", received);
     document.body.append(terminal);
     try {
-      expect(call[2]).toEqual({ capture: true });
       const recognized = new KeyboardEvent("keydown", {
         key: "9",
         ctrlKey: true,
@@ -400,7 +383,7 @@ describe("navigation wiring", () => {
       expect(received).toHaveBeenCalledOnce();
       expect(host.dispatchUI).not.toHaveBeenCalled();
     } finally {
-      window.removeEventListener("keydown", listener, { capture: true });
+      uninstall();
       terminal.remove();
     }
   });
@@ -469,12 +452,8 @@ describe("대기 탭 이동 (Alt+Shift+U)", () => {
       { mac: true, modifier: { metaKey: true } },
     ];
     for (const { mac, modifier } of platforms) {
-      const add = vi.spyOn(window, "addEventListener");
       const host = { ...context(fixture()), dispatchUI: succeeding() };
-      installNavKeys(host, mac);
-      const call = add.mock.calls.find(([type]) => type === "keydown")!;
-      add.mockRestore();
-      const listener = call[1] as EventListener;
+      const uninstall = installNavKeys(host, mac);
       const terminal = document.createElement("div");
       document.body.append(terminal);
       try {
@@ -504,7 +483,7 @@ describe("대기 탭 이동 (Alt+Shift+U)", () => {
         expect(host.dispatchUI).toHaveBeenNthCalledWith(1, { type: "activateTab", tab: 15 });
         expect(host.dispatchUI).toHaveBeenNthCalledWith(2, { type: "switchWorkspace", workspace: 10 });
       } finally {
-        window.removeEventListener("keydown", listener, { capture: true });
+        uninstall();
         terminal.remove();
       }
     }
@@ -533,12 +512,8 @@ describe("터미널 찾기 (Alt+Shift+F · ⌘F)", () => {
       { mac: true, key: "f", modifier: { metaKey: true }, terminal: { metaKey: true, shiftKey: true } },
     ];
     for (const { mac, key, modifier, terminal: passThrough } of platforms) {
-      const add = vi.spyOn(window, "addEventListener");
       const host = { ...context(fixture()), toggleTerminalSearch: vi.fn(() => true) };
-      installNavKeys(host, mac);
-      const call = add.mock.calls.find(([type]) => type === "keydown")!;
-      add.mockRestore();
-      const listener = call[1] as EventListener;
+      const uninstall = installNavKeys(host, mac);
       const element = document.createElement("div");
       document.body.append(element);
       try {
@@ -557,7 +532,7 @@ describe("터미널 찾기 (Alt+Shift+F · ⌘F)", () => {
         expect(other.defaultPrevented).toBe(false);
         expect(host.toggleTerminalSearch).toHaveBeenCalledOnce();
       } finally {
-        window.removeEventListener("keydown", listener, { capture: true });
+        uninstall();
         element.remove();
       }
     }

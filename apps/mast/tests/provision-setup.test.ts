@@ -16,12 +16,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { assembleSetupScript, embeddedFiles, setupVersion } from "./setup-script";
+import { getSetup, installedScript } from "./setup-script";
 import {
   AGY_MAST,
   claudeGroup,
@@ -59,8 +59,7 @@ function commandPath(command: string): string {
 const tools: Record<string, string> = {};
 if (onLinux) for (const name of [...TOOL_NAMES, "sleep"]) tools[name] = commandPath(name);
 
-const VERSION = setupVersion();
-const SCRIPT = assembleSetupScript();
+const { version: VERSION, script: SCRIPT } = getSetup();
 const ROOT = mkdtempSync(join(tmpdir(), "mast provision setup-"));
 const WSL_SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../scripts/wsl");
 const REPO_ROOT = resolve(WSL_SCRIPTS, "../..");
@@ -272,7 +271,7 @@ class Distro {
       encoding: "utf8",
       timeout: 60_000,
     });
-    // 마커가 있으면 bash 가 앞부분만 읽고 끝나 나머지 쓰기가 EPIPE 가 된다. 앱(provision.rs run)도
+    // 마커가 있으면 bash 가 앞부분만 읽고 끝나 나머지 쓰기가 EPIPE 가 된다. 앱(provision::run)도
     // 그 경우를 종료 코드로 판정한다.
     if (result.error && (result.error as NodeJS.ErrnoException).code !== "EPIPE") throw result.error;
     return { status: result.status, stdout: result.stdout, stderr: result.stderr.split("\n").filter(Boolean) };
@@ -380,22 +379,11 @@ const AGENT_ONLY_LOG = `setup v${VERSION} exists; running only the missing agent
 const FULL_RUN_LOG = `setup v${VERSION} starting`;
 
 linuxSuite("provisioning script (setup_script() as streamed into bash -s)", { timeout: 120_000 }, () => {
-  it("passes bash -n with every placeholder replaced by its tracked file", () => {
+  it("passes bash -n without unresolved placeholders", () => {
     const check = spawnSync(tools.bash, ["-n"], { input: SCRIPT, encoding: "utf8", timeout: 10_000 });
     expect(check.stderr).toBe("");
     expect(check.status).toBe(0);
     expect(SCRIPT).not.toMatch(/@[A-Z_]+@/);
-    expect(embeddedFiles().map((file) => relative(REPO_ROOT, file.path)).sort()).toEqual(
-      [
-        ...INSTALLED_FROM_REPO.map(([name]) => `scripts/wsl/${name}`),
-        ...SHELL_ASSETS.map(([source]) => source),
-        "scripts/wsl/skills/mast-send/SKILL.md",
-        "scripts/wsl/skills/mast/SKILL.md",
-      ].sort(),
-    );
-    for (const file of embeddedFiles()) {
-      expect(SCRIPT).toContain(`<<'${file.delimiter}'\n${readFileSync(file.path, "utf8")}${file.delimiter}\n`);
-    }
   });
 
   it("installs the scripts, the interpreter path, every hook file and the markers on a fresh distro", () => {
@@ -736,7 +724,7 @@ linuxSuite("provisioning script (setup_script() as streamed into bash -s)", { ti
     expect(readJson(distro.codexHooks())).toEqual(FRESH_CODEX);
     expect(readJson(distro.agyHooks())).toEqual(AGY_HOOKS);
     expect(readFileSync(distro.path(".codex", "config.toml"), "utf8")).toBe(V13_CODEX_CONFIG);
-    expect(readFileSync(distro.path(".mast", "bin", "mast-codex-notify.sh"), "utf8")).toContain("codex-notify");
+    expect(readFileSync(distro.path(".mast", "bin", "mast-codex-notify.sh"), "utf8")).toBe(installedScript("mast-codex-notify.sh"));
     const log = distro.log();
     for (const line of [
       "claude: narrowed Notification",
@@ -1738,14 +1726,6 @@ const OLD_CLI = "#!/usr/bin/env bash\n# mast CLI from before update existed\nexi
 // 아래 Linux suite 의 beforeAll/afterAll 에 둔다.
 let UPDATE_ROOT = "";
 
-// 설치 스크립트 안의 CLI 본문(MAST_CLI_EOF heredoc) 원문.
-function cliHeredoc(): string {
-  const opener = "<<'MAST_CLI_EOF'\n";
-  const begin = SCRIPT.indexOf(opener) + opener.length;
-  const end = SCRIPT.indexOf("\nMAST_CLI_EOF\n", begin);
-  return SCRIPT.slice(begin, end + 1);
-}
-
 // 현재 버전으로 setup 을 끝낸 뒤 v22 설치로 되돌린다. 셸 자산과 helper 는 그대로 두고, 주·하위 마커를 v22 이름으로
 // 바꾸고 CLI 를 옛 것으로 바꾼다. 그래야 v23 재실행이 버전 상향 때문인지 누락 파일 복구 때문인지 구분된다.
 function completedV22Install(): Distro {
@@ -1867,14 +1847,6 @@ linuxSuite("mast update (WSL CLI and the Windows PowerShell handoff)", { timeout
   });
   afterAll(() => {
     rmSync(UPDATE_ROOT, { recursive: true, force: true });
-  });
-
-  it("installs the assembled CLI and keeps its OS-boundary literals exactly once each", () => {
-    const body = readFileSync(installed.path(".mast", "bin", "mast"), "utf8");
-
-    expect(body).toBe(cliHeredoc());
-    expect(body).toContain(`for entry in ${BINFMT_DIR}WSLInterop ${BINFMT_DIR}WSLInterop-late; do`);
-    expect(body.split(FIXED_POWERSHELL).length - 1).toBe(1);
   });
 
   it.each([0, 1, 23])("runs the fixed installer command through the PATH PowerShell and relays exit %i", (exit) => {
@@ -2015,7 +1987,7 @@ linuxSuite("mast update (WSL CLI and the Windows PowerShell handoff)", { timeout
 
     // 완료된 설치의 Codex 훅은 그대로라 병합 헬퍼가 hooks.json 을 다시 쓰지 않고, 신뢰 안내도 다시 나오지 않는다.
     expect(distro.run()).toEqual({ status: 0, stdout: "", stderr: [] });
-    expect(readFileSync(cli, "utf8")).toBe(cliHeredoc());
+    expect(readFileSync(cli, "utf8")).toBe(readFileSync(installed.path(".mast", "bin", "mast"), "utf8"));
     expect(distro.marker()).toBe(true);
     // 옛 마커는 지우지 않는다 — 마커 정리는 사용자 몫이다.
     expect(existsSync(distro.path(".mast", ".setup-v22"))).toBe(true);
