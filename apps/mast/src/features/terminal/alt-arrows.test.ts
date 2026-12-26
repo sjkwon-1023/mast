@@ -142,20 +142,7 @@ describe("Alt+방향키 전달", () => {
     }
   });
 
-  it("Ctrl+Alt+방향키는 xterm 기본 수식 시퀀스(ESC[1;7X)를 그대로 보낸다", async () => {
-    const view = await attachedView();
-    const term = termOf(view);
-    try {
-      term.textarea!.dispatchEvent(arrowEvent("ArrowUp", { altKey: true, ctrlKey: true }));
-      await vi.waitFor(() => {
-        expect(h.writeStdin).toHaveBeenLastCalledWith(7, "\x1b[1;7A");
-      });
-    } finally {
-      view.dispose();
-    }
-  });
-
-  it("실제 배선: window capture 는 Alt+Shift 만 pane 이동으로 소비하고 Shift 없는 Alt+방향키는 터미널에 넘긴다", async () => {
+  it.each([{ shiftKey: true }, { ctrlKey: true }])("Alt와 %o를 함께 누르면 pane으로 이동하고 Alt만 누르면 터미널에 전달한다", async (modifier) => {
     const view = await attachedView();
     const term = termOf(view);
     const snapshot = structuredClone(snapshotJson) as unknown as StateSnapshot;
@@ -172,8 +159,7 @@ describe("Alt+방향키 전달", () => {
       closeWorkspace: vi.fn(),
     });
     try {
-      // Alt+Shift+오른쪽: nav 가 capture 에서 소비하고 인접 pane 으로 포커스를 옮긴다.
-      term.textarea!.dispatchEvent(arrowEvent("ArrowRight", { altKey: true, shiftKey: true }));
+      term.textarea!.dispatchEvent(arrowEvent("ArrowRight", { altKey: true, ...modifier }));
       expect(dispatchUI).toHaveBeenCalledWith({ type: "focusPane", pane: 3 });
       expect(h.writeStdin).not.toHaveBeenCalled();
 

@@ -34,7 +34,7 @@ export const SHORTCUT_HELP_ROWS: readonly ShortcutHelpRow[] = [
     label: "Previous / next workspace",
     type: "cycleWorkspace",
   },
-  { windows: "Alt+Shift+↑ ↓ ← →", mac: "⌘⌥↑ ↓ ← →", label: "Move focus to the neighboring pane", type: "focusPane" },
+  { windows: "Alt+Shift+↑ ↓ ← → / Ctrl+Alt+↑ ↓ ← →", mac: "⌘⌥↑ ↓ ← →", label: "Move focus to the neighboring pane", type: "focusPane" },
   { windows: "Ctrl+Tab / Ctrl+Shift+Tab", mac: "⌃Tab / ⌃⇧Tab", label: "Next / previous tab in the pane", type: "cycleTab" },
   { windows: "Alt+Shift+U", mac: "⌘⇧U", label: "Jump to the next tab waiting for input", type: "nextNeedsInputTab" },
   { windows: "Alt+Shift+F", mac: "⌘F", label: "Find text in the active terminal", type: "toggleTerminalSearch" },
