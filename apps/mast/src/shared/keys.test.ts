@@ -61,19 +61,17 @@ describe("keyAction", () => {
     }
   });
 
-  it.each(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"])("%s의 Alt·Ctrl 조합은 터미널 소유이며 pane 이동은 IME 중 가로채지 않는다", (key) => {
+  it.each(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"])("%s의 단일·삼중 수식키와 IME 조합 중 입력은 가로채지 않는다", (key) => {
     for (const modifiers of [
       { alt: true }, { ctrl: true }, { shift: true },
-      { ctrl: true, alt: true }, { ctrl: true, shift: true, alt: true },
+      { ctrl: true, alt: true, isComposing: true }, { ctrl: true, shift: true, alt: true },
       { ctrl: true, shift: true, isComposing: true },
     ]) {
       expect(keyAction(spec({ key, ...modifiers }))).toBeNull();
     }
   });
 
-  it("Alt+Shift+방향키 4종도 같은 pane 이동이며, Shift 없는 Alt+방향키만 터미널 소유다", () => {
-    // v0.3.30 이후 pane 이동은 Ctrl+Shift 계열이었다가 Alt+Shift 별칭이 붙었다.
-    // plain Alt+방향키는 Codex 등 TUI 의 것이라 절대 매칭되면 안 된다.
+  it("Alt+Shift와 Ctrl+Alt는 네 방향 모두 같은 pane으로 이동한다", () => {
     const dirs = [
       ["ArrowUp", "up"],
       ["ArrowDown", "down"],
@@ -82,7 +80,7 @@ describe("keyAction", () => {
     ] as const;
     for (const [key, dir] of dirs) {
       expect(keyAction(spec({ key, alt: true, shift: true }))).toEqual({ type: "focusPane", dir });
-      expect(keyAction(spec({ key, alt: true }))).toBeNull();
+      expect(keyAction(spec({ key, alt: true, ctrl: true }))).toEqual({ type: "focusPane", dir });
     }
   });
 
@@ -284,13 +282,12 @@ describe("keyAction", () => {
     expect(keyAction(spec({ key: "0", ctrl: true }))).toEqual({ type: "zoomReset" });
   });
 
-  it("모디파이어가 어긋난 조합은 null — 맨 키·Ctrl+Alt 혼합·Alt+Ctrl 방향키", () => {
+  it("수식키 없는 입력과 Ctrl+Alt+숫자·Tab은 가로채지 않는다", () => {
     expect(keyAction(spec({ key: "1" }))).toBeNull();
     expect(keyAction(spec({ key: "Tab" }))).toBeNull();
     expect(keyAction(spec({ key: "ArrowLeft" }))).toBeNull();
     expect(keyAction(spec({ key: "1", ctrl: true, alt: true }))).toBeNull();
     expect(keyAction(spec({ key: "Tab", ctrl: true, alt: true }))).toBeNull();
-    expect(keyAction(spec({ key: "ArrowLeft", alt: true, ctrl: true }))).toBeNull();
   });
 
   // Ctrl+0 은 v0.3.4 부터 줌 리셋이다 (종전 "미배정" — 위 줌 블록 테스트가 잡는다).

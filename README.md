@@ -177,13 +177,13 @@ processes, so finish your work first. `paneRead` is the exception: it applies to
 
 ## Keyboard shortcuts
 
-App shortcuts use `Ctrl+Shift` or `Alt+Shift`; every other key goes to the terminal.
+Most app shortcuts use `Ctrl+Shift` or `Alt+Shift`. Pane navigation also accepts `Ctrl+Alt+arrows`.
 
 | Key | Action |
 |---|---|
 | `Ctrl+1` … `Ctrl+9` / `Alt+1` … `Alt+9` | Switch workspace by sidebar position |
 | `Ctrl+Shift+[` / `]` or `Alt+Shift+[` / `]` | Previous / next workspace |
-| `Alt+Shift+↑ ↓ ← →` | Move to the neighboring pane |
+| `Alt+Shift+↑ ↓ ← →` or `Ctrl+Alt+↑ ↓ ← →` | Move to the neighboring pane |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab in the pane |
 | `Alt+Shift+U` (macOS `⌘⇧U`) | Next tab waiting for your input (`Ctrl+Shift+U` goes to the terminal) |
 | `Alt+Shift+F` (macOS `⌘F`) | Find text in the active terminal (Enter searches up from the newest output, Shift+Enter searches down, Esc closes; `Ctrl+Shift+F` goes to the terminal) |

@@ -24,7 +24,7 @@ import { IS_MAC } from "./platform";
 // | 키 | 동작 | 가로채는 곳 |
 // |---|---|---|
 // | `Ctrl+1`~`9` / `Alt+1`~`9` | 워크스페이스 전환 (사이드바 순서 1-based) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
-// | `Alt+Shift+↑/↓/←/→` | pane 포커스 이동 (기하학적 인접). `Ctrl+Shift+방향키`는 가로채지 않는다 — 편집기의 단어 선택 몫 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
+// | `Alt+Shift+↑/↓/←/→` · `Ctrl+Alt+↑/↓/←/→` | pane 포커스 이동 (기하학적 인접). `Ctrl+Shift+방향키`는 가로채지 않는다 — 편집기의 단어 선택 몫 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 활성 pane 의 탭 순환 (다음/이전, 끝에서 순환) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Alt+Shift+U` (macOS `⌘⇧U`; `Ctrl+Shift+U` 는 터미널 몫) | 다음 대기 탭으로 이동 — 터미널이 running 이고 needsInput 인 탭을 현재 위치 다음부터 원형으로 찾아 연다 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Alt+Shift+F` (macOS `⌘F`; `Ctrl+Shift+F` 는 터미널 몫) | 활성 pane 의 살아 있는 터미널에서 찾기 줄을 연다 (다시 누르면 닫는다). 보이는 탭이 터미널이 아니면 찾기 줄 대신 상태 줄로 알린다 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
@@ -101,7 +101,7 @@ export interface KeySpec {
   isComposing: boolean;
 }
 
-/** pane 이동 방향 — 화면 기하 기준 (Windows `Alt+Shift+방향키`, macOS `⌘⌥방향키`). */
+/** pane 이동 방향 — 화면 기하 기준 (Windows `Alt+Shift+방향키` 또는 `Ctrl+Alt+방향키`, macOS `⌘⌥방향키`). */
 export type PaneDirection = "up" | "down" | "left" | "right";
 
 /** 판정 결과. ordinal 은 1-based 사이드바 순서, delta 는 탭 순환 방향이다.
@@ -348,11 +348,11 @@ function windowsKeyAction(spec: KeySpec): KeyAction | null {
   if (spec.ctrl && !spec.alt && spec.key === "Tab") {
     return { type: "cycleTab", delta: spec.shift ? -1 : 1 };
   }
-  if ((spec.ctrl !== spec.alt) && spec.shift) {
-    // pane 이동은 `Alt+Shift+방향키` 뿐이다. `Ctrl+Shift+방향키`는 편집기·셸의 단어 선택
-    // 관례라 가로채지 않고 터미널로 흘려보낸다 (ADR-0007).
+  if (spec.alt && spec.ctrl !== spec.shift) {
     const dir = ARROW_DIRS[spec.key];
-    if (dir !== undefined) return spec.alt ? { type: "focusPane", dir } : null;
+    if (dir !== undefined) return { type: "focusPane", dir };
+  }
+  if ((spec.ctrl !== spec.alt) && spec.shift) {
     // Shift 가 눌린 keydown 의 key 는 대문자라 소문자로 접어 비교한다. 표에 없는
     // 조합(`Ctrl+Shift+C`/`V` 복사·붙여넣기, `Ctrl+Shift+R` 리로드)은 여기서
     // 걸리지 않고 각자의 소유자에게 그대로 흘러간다.

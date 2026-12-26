@@ -399,7 +399,7 @@ fn is_repeat_consumed_key(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool
 }
 
 /// `shared/keys.ts::keyAction` 의 Windows 분기가 가로채는 조합 중 페이지 밖을 다루는 것 —
-/// `Ctrl+Tab` 탭 순환, `Alt+Shift+방향키` pane 이동, `Ctrl`/`Alt`+`Shift`+문자 표
+/// `Ctrl+Tab` 탭 순환, `Alt+Shift+방향키`·`Ctrl+Alt+방향키` pane 이동, `Ctrl`/`Alt`+`Shift`+문자 표
 /// (`CTRL_SHIFT_KEYS`·분할 `D`), `Alt+Shift+U` 대기 탭 이동, `Alt+Shift+/` 안내 창,
 /// `Ctrl`/`Alt`+숫자 워크스페이스 전환. 확대(`Ctrl+=/-/0`)와 찾기(`Alt+Shift+F`, 활성 터미널 대상)는 페이지에 남긴다.
 /// 표를 바꾸면 여기도 함께 바꾼다.
@@ -407,12 +407,14 @@ fn is_mast_shortcut(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
     if ctrl && !alt && key == "Tab" {
         return true;
     }
+    if key.starts_with("Arrow") {
+        return alt && ctrl != shift;
+    }
     if ctrl == alt {
         return false;
     }
     if shift {
-        // 방향키·대기 탭·안내 창은 Alt+Shift 만 받는다. Ctrl+Shift 는 페이지(편집기·셸) 몫이다.
-        if alt && (key.starts_with("Arrow") || key == "u" || key == "/") {
+        if alt && (key == "u" || key == "/") {
             return true;
         }
         matches!(key, "d" | "w" | "t" | "b" | "n" | "[" | "]" | "q" | "m")
@@ -458,7 +460,12 @@ mod tests {
     fn only_mast_navigation_shortcuts_leave_the_page() {
         assert!(is_mast_shortcut("Tab", true, false, false));
         assert!(is_mast_shortcut("Tab", true, false, true));
-        assert!(is_mast_shortcut("ArrowLeft", false, true, true));
+        for key in ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"] {
+            assert!(is_mast_shortcut(key, false, true, true));
+            assert!(is_mast_shortcut(key, true, true, false));
+            assert!(!is_mast_shortcut(key, true, true, true));
+            assert!(!is_mast_shortcut(key, false, true, false));
+        }
         assert!(is_mast_shortcut("d", false, true, true));
         assert!(is_mast_shortcut("d", true, false, true));
         assert!(is_mast_shortcut("t", false, true, true));
