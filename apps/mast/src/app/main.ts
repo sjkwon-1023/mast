@@ -545,6 +545,10 @@ class App {
       return out;
     } catch (err) {
       if (traceToken !== null) this.tracer.discard(traceToken);
+      if (cmd.type === "reopenClosedTab" && (err as { type?: string } | null)?.type === "noClosedTab") {
+        this.flashInfo(formatCommandError(err));
+        return null;
+      }
       console.error("dispatch failed", cmd, err);
       this.showError(formatCommandError(err));
       return null;
@@ -553,6 +557,10 @@ class App {
 
   // 명령 응답과 스냅샷의 도착 순서가 달라도 requestFocus가 렌더 이후 포커스를 보상한다.
   private compensateFocus(cmd: Command, out: CommandOutput): void {
+    if (out.type === "tabReopened") {
+      this.wsView.requestFocus({ kind: "reopen", tab: out.tab, resume: out.resume });
+      return;
+    }
     if (out.type === "tabCreated") {
       this.wsView.requestFocus({ kind: "tab", tab: out.tab });
       return;

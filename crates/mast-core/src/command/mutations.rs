@@ -98,6 +98,7 @@ impl Dispatcher {
                     .position(|ws| ws.id == workspace)
                     .ok_or_else(|| unknown("workspace", workspace.0))?;
                 let removed = self.state.workspaces.remove(wi);
+                self.closed_tabs.forget(workspace);
                 self.retire_tabs(
                     removed.distro.as_deref(),
                     removed.panes.values().flat_map(|pane| &pane.tabs),
@@ -300,15 +301,17 @@ impl Dispatcher {
                 // auto-collapse: 마지막 탭이 닫혀 pane 이 비면 pane 자체
                 // 를 collapse 한다 — 단 워크스페이스의 마지막 pane 은 예외로 빈
                 // pane 으로 남긴다 (variant rustdoc 의 규칙 명세 참조).
-                if pane_ref.tabs.is_empty() && ws.panes.len() > 1 {
+                let collapse = pane_ref.tabs.is_empty() && ws.panes.len() > 1;
+                self.closed_tabs.remember(ws, pane, ti, removed, self.host.as_ref());
+                if collapse {
                     let collapsed = collapse_pane(ws, pane);
                     debug_assert!(collapsed.tabs.is_empty(), "빈 pane 만 collapse 대상");
                 }
                 recompute_agent_summary(ws);
-                let distro = ws.distro.clone();
-                self.retire_tabs(distro.as_deref(), std::iter::once(&removed));
                 Ok(CommandOutput::Done)
             }
+
+            Command::ReopenClosedTab => self.reopen_closed_tab(),
 
             Command::MoveTab { tab, pane, before } => {
                 if before == Some(tab) {
@@ -518,7 +521,7 @@ enum ViewerSite {
     },
 }
 
-fn empty_pane(id: PaneId) -> Pane {
+pub(super) fn empty_pane(id: PaneId) -> Pane {
     Pane {
         id,
         tabs: Vec::new(),
@@ -544,7 +547,7 @@ fn collapse_pane(ws: &mut Workspace, pane: PaneId) -> Pane {
 /// "가시화 = 읽음" 의 워크스페이스 단위 적용 — 이 워크스페이스가 화면에 드러나는
 /// 순간(SwitchWorkspace·CloseWorkspace fallback) 각 pane 의 active_tab unread 를
 /// 내린다 (비활성 탭은 그대로). 탭 단위 짝은 ActivateTab·CloseTab 승격이다.
-fn clear_visible_unread(ws: &mut Workspace) {
+pub(super) fn clear_visible_unread(ws: &mut Workspace) {
     for pane in ws.panes.values_mut() {
         let Some(active) = pane.active_tab else {
             continue;

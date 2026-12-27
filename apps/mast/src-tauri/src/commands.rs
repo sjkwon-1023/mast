@@ -165,8 +165,14 @@ fn dispatch_with_notes(
         _ => None,
     };
     let mut d = dispatcher.lock().unwrap();
-    let out = d.dispatch(cmd)?;
+    let mut out = d.dispatch(cmd)?;
     publish(&d);
+    if let CommandOutput::TabReopened { resume, .. } = &mut out {
+        let hint = d.take_reopened_hint();
+        drop(d);
+        // 새 탭은 이미 표시됐다. 직전 닫기의 파일 정리가 늦어져도 다른 탭 조작을 막지 않는다.
+        *resume = hint.and_then(|rx| rx.recv_timeout(std::time::Duration::from_secs(2)).ok());
+    }
     Ok(out)
 }
 
@@ -208,7 +214,12 @@ pub async fn dispatch(
         // 기다리는 자리가 Dispatcher lock **밖**이라는 것이 요점이다 — 락을 쥔 채
         // 기다리면 무관한 핫패스가 전부 밀린다. 준비 여부의 최종 판정은 host.rs 의
         // 스폰 게이트가 하고, 그 사유가 SpawnFailed 로 표면화된다.
-        if creates_terminal(&cmd) {
+        if matches!(cmd, Command::ReopenClosedTab) {
+            let target = dispatcher.lock().unwrap().closed_terminal_workspace().map(|ws| ws.distro.clone());
+            if let Some(distro) = target {
+                wsl_health::ensure_target(&wsl_for_dispatch, crate::host::resolve_distro(distro));
+            }
+        } else if creates_terminal(&cmd) {
             let distro = match &cmd {
                 Command::CreateWorkspace { distro, .. } => distro.clone(),
                 Command::CreateTab { pane, .. } | Command::SplitPane { pane, .. } => {
@@ -1917,6 +1928,7 @@ mod tests {
     struct TestHost {
         next_session: Arc<AtomicU32>,
         kills: Arc<Mutex<Vec<SessionId>>>,
+        hint: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
     }
 
     impl SessionHost for TestHost {
@@ -1926,6 +1938,12 @@ mod tests {
 
         fn kill(&self, id: SessionId) {
             self.kills.lock().unwrap().push(id);
+        }
+
+        fn release_closed_tab(&self, _: TabId, _: Option<&str>) -> Option<std::sync::mpsc::Receiver<String>> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *self.hint.lock().unwrap() = Some(tx);
+            Some(rx)
         }
     }
 
@@ -1994,6 +2012,32 @@ mod tests {
 
     fn note_file(dir: &TestDir, name: &str) -> PathBuf {
         dir.path().join("notes").join(name)
+    }
+
+    #[test]
+    fn reopen_publishes_and_unlocks_before_waiting_for_a_private_hint() {
+        let (_dir, notes, dispatcher, host) = notes_fixture();
+        let (workspace, _) = create_workspace(&notes, &dispatcher, true);
+        let tab = {
+            let d = dispatcher.lock().unwrap();
+            let ws = d.state().workspace(workspace).unwrap();
+            ws.panes[&ws.active_pane].active_tab.unwrap()
+        };
+        dispatch_with_notes(&notes, &dispatcher, Command::CloseTab { tab }, |_| {}).unwrap();
+        let tx = host.hint.lock().unwrap().take().unwrap();
+        let (published, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let out = dispatch_with_notes(&notes, &dispatcher, Command::ReopenClosedTab, |_| {
+                    published.send(()).unwrap();
+                }).unwrap();
+                assert!(matches!(out, CommandOutput::TabReopened { resume: Some(text), .. } if text == "codex resume abc"));
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+            let d = dispatcher.lock().unwrap();
+            tx.send("codex resume abc".into()).unwrap();
+            assert!(!serde_json::to_string(&d.snapshot()).unwrap().contains("codex resume"));
+        });
     }
 
     #[test]

@@ -16,6 +16,7 @@ use crate::model::{
 use crate::session::SessionId;
 
 mod audit;
+mod closed;
 mod events;
 mod mutations;
 mod queries;
@@ -105,6 +106,7 @@ pub enum Command {
     CloseTab {
         tab: TabId,
     },
+    ReopenClosedTab,
     /// tab 을 같은 워크스페이스의 `pane` 안 `before` 바로 앞에 옮긴다. None 은 맨 뒤,
     /// 자기 자신은 무변경이다. 세션은 건드리지 않는다.
     /// 다른 pane 으로 옮기면 그 pane 의 활성 탭이 되고 포커스도 따라가며, 원래 pane 은
@@ -264,6 +266,11 @@ pub enum CommandOutput {
         /// 변이).
         session: Option<SessionId>,
     },
+    TabReopened {
+        tab: TabId,
+        session: Option<SessionId>,
+        resume: Option<String>,
+    },
     /// PresentViewer 결과. `active` 는 새 탭이 자기 pane 의 활성 탭인지다. 대상 pane 이
     /// 워크스페이스의 활성 pane 이고 활성 탭이 있으면 뒤에 추가만 하므로 false 다.
     ViewerPresented {
@@ -288,6 +295,7 @@ pub enum CommandError {
     UnknownTarget { target: String },
     /// 워크스페이스의 마지막 pane 은 닫을 수 없다.
     LastPane,
+    NoClosedTab,
     /// 셸 스폰 실패 — 탭은 추가되지 않았다 (spawn 이 탭 추가보다 먼저).
     SpawnFailed { message: String },
     /// ResizeSplit 의 ratio 가 유효 범위 밖 — finite 하고 개구간 (0, 1) 안이어야
@@ -321,6 +329,7 @@ impl fmt::Display for CommandError {
             CommandError::LastPane => {
                 write!(f, "cannot close the last pane of a workspace")
             }
+            CommandError::NoClosedTab => write!(f, "no recently closed tab"),
             CommandError::SpawnFailed { message } => {
                 write!(f, "shell spawn failed: {message}")
             }
@@ -416,6 +425,12 @@ pub trait SessionHost: Send {
     /// SessionExited는 재시작에 자원을 재사용하므로 이 경로에 들어오지 않는다.
     /// 탭별 자원이 없는 호스트를 위해 기본 구현은 비어 있다.
     fn release_tabs(&self, _tabs: &[TabId], _distro: Option<&str>) {}
+
+    /// 정리 작업에서 읽은 재개 명령은 탭을 다시 열 때만 꺼낸다. 셸로 보내지 않는다.
+    fn release_closed_tab(&self, tab: TabId, distro: Option<&str>) -> Option<std::sync::mpsc::Receiver<String>> {
+        self.release_tabs(&[tab], distro);
+        None
+    }
 }
 
 /// revision 을 곁들인 상태 직렬화 뷰 — `state-changed` emit·`get_state` 응답 형태.
@@ -492,6 +507,7 @@ pub struct LayoutTab {
 
 /// 상태 소유자. 모든 구조 변이는 [`Dispatcher::dispatch`] 를 경유한다.
 pub struct Dispatcher {
+    closed_tabs: closed::ClosedTabs,
     state: AppState,
     host: Box<dyn SessionHost>,
     /// OSC 시작 표식과 워치독 마감 보고는 순서가 보장되지 않는다.
@@ -508,6 +524,7 @@ impl Dispatcher {
     pub fn new(host: Box<dyn SessionHost>) -> Self {
         Self {
             state: AppState::new(),
+            closed_tabs: closed::ClosedTabs::default(),
             host,
             started_sessions: HashSet::new(),
             osc_batch_seq: 0,
@@ -527,6 +544,7 @@ impl Dispatcher {
         }
         Self {
             state,
+            closed_tabs: closed::ClosedTabs::default(),
             host,
             started_sessions: HashSet::new(),
             osc_batch_seq: 0,

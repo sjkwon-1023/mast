@@ -29,6 +29,7 @@ import { IS_MAC } from "./platform";
 // | `Alt+Shift+U` (macOS `⌘⇧U`; `Ctrl+Shift+U` 는 터미널 몫) | 다음 대기 탭으로 이동 — 터미널이 running 이고 needsInput 인 탭을 현재 위치 다음부터 원형으로 찾아 연다 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Alt+Shift+F` (macOS `⌘F`; `Ctrl+Shift+F` 는 터미널 몫) | 활성 pane 의 살아 있는 터미널에서 찾기 줄을 연다 (다시 누르면 닫는다). 보이는 탭이 터미널이 아니면 찾기 줄 대신 상태 줄로 알린다 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+W` / `Alt+Shift+W` | 활성 pane 의 활성 탭 닫기 (뷰어 탭 포함) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
+// | `Alt+Shift+R` (macOS `⌘⇧T`) | 최근 닫은 탭 다시 열기 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+T` / `Alt+Shift+T` | 활성 pane 에 새 터미널 탭 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+B` / `Alt+Shift+B` | 활성 pane 에 새 폴더 탐색 탭 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+D` | 활성 pane 상하 분할 + 터미널 탭 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
@@ -113,6 +114,7 @@ export type KeyAction =
   | { type: "cycleTab"; delta: 1 | -1 }
   /** 활성 pane 의 활성 탭 닫기 — 종류 무관(뷰어 탭 포함), 탭 × 버튼과 같은 명령. */
   | { type: "closeTab" }
+  | { type: "reopenClosedTab" }
   /** 활성 pane 에 새 탭 — kind 는 NewTab 의 종류 이름을 그대로 쓴다. */
   | { type: "newTab"; kind: "terminal" | "folderBrowser" }
   /** 활성 pane 분할 + 새 터미널 탭 (원자 SplitPane — 헤더 분할 아이콘과 동일). */
@@ -232,6 +234,7 @@ function macKeyAction(spec: KeySpec): KeyAction | null {
   if (spec.shift && letter === "u") return { type: "nextNeedsInputTab" };
   if (!spec.shift && letter === "f") return { type: "toggleTerminalSearch" };
   if (!spec.shift && letter === "/") return { type: "toggleShortcutHelp" };
+  if (spec.shift && letter === "t") return { type: "reopenClosedTab" };
   for (const def of Object.values(MAC_KEYS)) {
     if (spec.shift === def.shift && (letter === def.letter || letter === def.shifted)) return def.action();
   }
@@ -358,6 +361,7 @@ function windowsKeyAction(spec: KeySpec): KeyAction | null {
     // 걸리지 않고 각자의 소유자에게 그대로 흘러간다.
     const letter = spec.key.toLowerCase();
     if (spec.alt && letter === "d") return { type: "splitPaneAuto" };
+    if (spec.alt && letter === "r") return { type: "reopenClosedTab" };
     // 대기 탭 이동은 Alt+Shift 만이다. CTRL_SHIFT_KEYS 에 넣으면 Ctrl+Shift 별칭까지 붙으므로
     // 여기서 alt 로 한정하고, Ctrl+Shift+U 는 터미널로 보낸다.
     if (spec.alt && letter === "u") return { type: "nextNeedsInputTab" };

@@ -40,6 +40,7 @@ export interface NavigationContext {
 /** 반복 keydown 은 실행하지 않고 소비만 하는 동작 — 토글 키와 대기 탭 이동이다.
  *  누른 채 있을 때 서랍·창이 흔들리거나 탭이 여러 개 넘어가는 것을 막는다. */
 const REPEAT_CONSUMED: ReadonlySet<KeyAction["type"]> = new Set([
+  "reopenClosedTab",
   "toggleNotepad",
   "toggleShortcutHelp",
   "toggleTerminalSearch",
@@ -88,6 +89,10 @@ export function runNavAction(context: NavigationContext, action: KeyAction): voi
     return;
   }
   // 생성·사이드바 동작·전체 줌은 스냅샷이 없어도 처리한다.
+  if (action.type === "reopenClosedTab") {
+    void context.dispatchUI({ type: "reopenClosedTab" });
+    return;
+  }
   if (action.type === "newWorkspaceHere") {
     context.createWorkspaceHere();
     return;

@@ -190,6 +190,7 @@ Most app shortcuts use `Ctrl+Shift` or `Alt+Shift`. Pane navigation also accepts
 | `Ctrl+Shift+T` / `Alt+Shift+T` | New terminal tab |
 | `Ctrl+Shift+B` / `Alt+Shift+B` | New folder browser tab |
 | `Ctrl+Shift+W` / `Alt+Shift+W` | Close the tab |
+| `Alt+Shift+R` (macOS `⌘⇧T`) | 최근 닫은 탭 다시 열기. 터미널은 같은 작업 폴더에 새 셸을 열며, 재개 명령이 있으면 복사할 수 있습니다. |
 | `Ctrl+Shift+D` | Split the pane top/bottom |
 | `Alt+Shift+D` | Split along the pane's longer side |
 | `Ctrl+Shift+N` / `Alt+Shift+N` | New workspace |

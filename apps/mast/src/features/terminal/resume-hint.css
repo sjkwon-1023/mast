@@ -1,0 +1,68 @@
+.resume-hint {
+  position: absolute;
+  right: 18px;
+  bottom: 10px;
+  z-index: 2;
+  max-width: calc(100% - 28px);
+  max-height: calc(100% - 18px);
+  overflow: auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 8px 9px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 5px;
+  background: var(--bg-panel);
+  color: var(--fg);
+  box-shadow: 0 3px 12px rgb(0 0 0 / 20%);
+  font: 12px/1.4 system-ui, sans-serif;
+}
+
+.resume-hint > div:first-child {
+  flex: 1 1 185px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.resume-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  max-width: 100%;
+}
+
+.resume-hint code {
+  display: block;
+  margin-top: 3px;
+  color: var(--diff-meta);
+  user-select: text;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.resume-hint button {
+  overflow-wrap: anywhere;
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.resume-hint .resume-dismiss {
+  font-size: 17px;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+}
+
+.resume-hint button:hover {
+  background: var(--hover);
+}

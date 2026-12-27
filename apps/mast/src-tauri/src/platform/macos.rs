@@ -431,7 +431,7 @@ pub(crate) fn spawn_spec(req: &ShellSpawnReq, auto_resume: bool) -> SpawnSpec {
     }
 }
 
-pub(crate) fn release_tab_files(tabs: &[TabId]) {
+pub(crate) fn release_tab_files(tabs: &[TabId], hint: Option<std::sync::mpsc::Sender<String>>) {
     let Some(config) = CONFIG.get() else {
         return;
     };
@@ -440,6 +440,9 @@ pub(crate) fn release_tab_files(tabs: &[TabId]) {
     let _ = std::thread::Builder::new()
         .name("mast-release-native-tabs".into())
         .spawn(move || {
+            if let ([id], Some(tx)) = (ids.as_slice(), hint) {
+                crate::host::resume::read_native(&root, *id, tx);
+            }
             for dir in ["history", "resume", "agent-hooks", "prompt"] {
                 let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
                     continue;

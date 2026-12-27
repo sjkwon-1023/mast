@@ -6,7 +6,8 @@
     { "type": "done" },
     { "type": "workspaceCreated", "workspace": 20, "pane": 21, "tab": 22, "session": null },
     { "type": "paneCreated", "pane": 23, "split": 24, "tab": 25, "session": null },
-    { "type": "tabCreated", "tab": 26, "session": null }
+    { "type": "tabCreated", "tab": 26, "session": null },
+    { "type": "tabReopened", "tab": 27, "session": 12, "resume": "codex resume abc" }
   ],
   "errors": [
     { "type": "unknownTarget", "target": "pane 99" },
@@ -19,6 +20,7 @@
     {
       "type": "invalidName",
       "message": "workspace name must not be empty or whitespace only"
-    }
+    },
+    { "type": "noClosedTab" }
   ]
 }

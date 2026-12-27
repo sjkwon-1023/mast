@@ -204,6 +204,8 @@ function commandTag(cmd: Command): string {
     case "closeTab":
       expect(typeof cmd.tab).toBe("number");
       return cmd.type;
+    case "reopenClosedTab":
+      return cmd.type;
     case "navigateFolder":
       expect(typeof cmd.tab).toBe("number");
       expect(cmd.path.startsWith("/")).toBe(true);
@@ -241,6 +243,11 @@ function outputTag(entry: CommandOutput): string {
       expect(entry.tab === null || typeof entry.tab === "number").toBe(true);
       expect(entry.session === null || typeof entry.session === "number").toBe(true);
       return entry.type;
+    case "tabReopened":
+      expect(entry.resume === null || typeof entry.resume === "string").toBe(true);
+      expect(typeof entry.tab).toBe("number");
+      expect(entry.session === null || typeof entry.session === "number").toBe(true);
+      return entry.type;
     case "tabCreated":
       expect(typeof entry.tab).toBe("number");
       // session 은 nullable (뷰어 탭은 null — 21단계).
@@ -265,6 +272,7 @@ function errorTag(entry: CommandError): string {
     case "unknownTarget":
       expect(typeof entry.target).toBe("string");
       return entry.type;
+    case "noClosedTab":
     case "lastPane":
       return entry.type;
     case "spawnFailed":
@@ -484,6 +492,7 @@ describe("stage10-commands.json", () => {
       "moveTab",
       "moveTab",
       "createTab",
+      "reopenClosedTab",
     ]);
   });
 
@@ -600,9 +609,10 @@ describe("stage10-outputs.json", () => {
       "workspaceCreated",
       "paneCreated",
       "tabCreated",
+      "tabReopened",
     ]);
     // 뷰어 탭 생성 결과는 tab 만 non-null 이고 session 은 null 이다.
-    for (const entry of fixture.outputs.slice(4)) {
+    for (const entry of fixture.outputs.slice(4, 7)) {
       if (entry.type === "done" || entry.type === "viewerPresented") {
         throw new Error("viewer outputs must create ids");
       }
@@ -618,6 +628,7 @@ describe("stage10-outputs.json", () => {
       "invalidPath",
       "invalidScroll",
       "invalidName",
+      "noClosedTab",
     ]);
   });
 });

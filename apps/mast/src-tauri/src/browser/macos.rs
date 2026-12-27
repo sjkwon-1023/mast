@@ -622,13 +622,17 @@ fn ansi_key(code: u16) -> Option<&'static str> {
 fn is_repeat_consumed_key(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) -> bool {
     let toggle = shift && (key.eq_ignore_ascii_case("m") || key.eq_ignore_ascii_case("u"));
     let help = !shift && key == "/";
-    cmd && !ctrl && !alt && (toggle || help)
+    let reopen = shift && key.eq_ignore_ascii_case("t");
+    cmd && !ctrl && !alt && (toggle || help || reopen)
 }
 
 /// `shared/keys.ts::macKeyAction` 이 가로채는 조합 중 페이지 밖을 다루는 것 — pane 안 탭
 /// 순환, pane 이동, 워크스페이스 전환, 분할, 대기 탭 이동(`⌘⇧U`), 안내 창(`⌘/`)과 `MAC_KEYS` 표.
 /// 확대(Cmd+=/-/0)와 찾기(`⌘F`, 활성 터미널 대상)는 페이지에 남긴다. 표를 바꾸면 여기도 함께 바꾼다.
 fn is_mast_shortcut(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) -> bool {
+    if cmd && !ctrl && !alt && shift && key.eq_ignore_ascii_case("t") {
+        return true;
+    }
     if ctrl && !cmd && !alt {
         return key == "Tab";
     }
@@ -649,6 +653,14 @@ fn is_mast_shortcut(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopen_is_command_shift_t_once() {
+        assert!(is_mast_shortcut("T", true, false, false, true));
+        assert!(is_repeat_consumed_key("T", true, false, false, true));
+        assert!(!is_repeat_consumed_key("t", true, false, false, false));
+        assert!(!is_mast_shortcut("t", false, true, false, true));
+    }
 
     #[test]
     fn data_store_id_is_stable_and_distinct_per_workspace() {

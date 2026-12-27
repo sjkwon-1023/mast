@@ -47,6 +47,7 @@ export const SHORTCUT_HELP_ROWS: readonly ShortcutHelpRow[] = [
     wslOnly: true,
   },
   { windows: "Ctrl+Shift+W / Alt+Shift+W", mac: "⌘W", label: "Close the active tab", type: "closeTab" },
+  { windows: "Alt+Shift+R", mac: "⌘⇧T", label: "Reopen the last closed tab", type: "reopenClosedTab" },
   { windows: "Ctrl+Shift+D", mac: "⌘⇧D", label: "Split the pane top and bottom", type: "splitPane" },
   { windows: "Alt+Shift+D", mac: "⌘D", label: "Split along the pane's longer side", type: "splitPaneAuto" },
   {
