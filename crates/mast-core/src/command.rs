@@ -20,6 +20,7 @@ mod events;
 mod mutations;
 mod queries;
 mod tabs;
+pub mod delivery;
 
 pub use audit::{audit_registries, RegistryAudit};
 
@@ -502,6 +503,7 @@ pub struct Dispatcher {
     /// 메시지끼리는 순번이 같아 작은 TabId 동률 규칙이 가르게 한다. 복원된 탭의 순번은
     /// 비어 있으므로 부팅마다 0 부터 다시 세도 순서가 어긋나지 않는다.
     osc_batch_seq: u64,
+    receipts: delivery::Receipts,
 }
 
 impl Dispatcher {
@@ -511,6 +513,7 @@ impl Dispatcher {
             host,
             started_sessions: HashSet::new(),
             osc_batch_seq: 0,
+            receipts: delivery::Receipts::default(),
         }
     }
 
@@ -530,6 +533,7 @@ impl Dispatcher {
             host,
             started_sessions: HashSet::new(),
             osc_batch_seq: 0,
+            receipts: delivery::Receipts::default(),
         }
     }
 
