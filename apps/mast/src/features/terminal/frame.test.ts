@@ -1,8 +1,8 @@
-// [u64 LE offset][bytes] 프레이밍, MAX_SAFE_INTEGER 가드.
+// 바이트와 파일 행 좌표는 모두 u64 LE다.
 
 import { describe, expect, it } from "vitest";
 
-import { FRAME_HEADER_BYTES, parseAttachBody, parseFrame } from "./frame";
+import { ATTACH_HEADER_BYTES, FRAME_HEADER_BYTES, parseAttachBody, parseFrame } from "./frame";
 
 function buildFrame(offset: bigint, body: number[]): Uint8Array {
   const buf = new Uint8Array(FRAME_HEADER_BYTES + body.length);
@@ -20,9 +20,10 @@ describe("parseFrame", () => {
 
   it("reads the offset as little-endian", () => {
     // 첫 바이트가 최하위 — [1,0,...,0] 은 offset 1 이어야 한다.
-    const buf = new Uint8Array([1, 0, 0, 0, 0, 0, 0, 0, 0xaa]);
+    const buf = new Uint8Array([1, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 1, 0, 0, 0, 0xaa]);
     const frame = parseFrame(buf);
     expect(frame.offset).toBe(1);
+    expect(frame.historyEnd).toBe(2 ** 32 + 258);
     expect(Array.from(frame.bytes)).toEqual([0xaa]);
   });
 
@@ -73,22 +74,24 @@ describe("parseFrame", () => {
 
 describe("parseAttachBody", () => {
   function body(endOffset: number, first: boolean, replay: number[]): Uint8Array {
-    const out = new Uint8Array(9 + replay.length);
+    const out = new Uint8Array(ATTACH_HEADER_BYTES + replay.length);
     new DataView(out.buffer).setBigUint64(0, BigInt(endOffset), true);
-    out[8] = first ? 1 : 0;
-    out.set(replay, 9);
+    new DataView(out.buffer).setBigUint64(8, 654n, true);
+    out[FRAME_HEADER_BYTES] = first ? 1 : 0;
+    out.set(replay, ATTACH_HEADER_BYTES);
     return out;
   }
 
   it("parses end offset, first-attach flag and replay bytes", () => {
     const parsed = parseAttachBody(body(1234, true, [27, 91, 54, 110]));
     expect(parsed.endOffset).toBe(1234);
+    expect(parsed.historyEnd).toBe(654);
     expect(parsed.firstAttach).toBe(true);
     expect(Array.from(parsed.replay)).toEqual([27, 91, 54, 110]);
     expect(parseAttachBody(body(0, false, [])).firstAttach).toBe(false);
   });
 
   it("rejects short bodies", () => {
-    expect(() => parseAttachBody(new Uint8Array(8))).toThrow(/too short/);
+    expect(() => parseAttachBody(new Uint8Array(ATTACH_HEADER_BYTES - 1))).toThrow(/too short/);
   });
 });

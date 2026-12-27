@@ -195,26 +195,18 @@ async fn serve(request: Request, shared: &ServerShared, deadline: tokio::time::I
         }
     };
     let auth_id = request.id;
-    let Payload::Auth { token } = request.payload else {
-        let blocked = shared.record_failure(ip, "first frame was not auth");
-        let (status, message) = if blocked {
-            (429, "too many requests")
-        } else {
-            (401, "unauthorized")
-        };
-        let _ = send_frame(
-            &mut send,
-            protocol::error_frame(auth_id, status, message),
-            shared.timeouts,
-        )
-        .await;
-        session.close(0, b"unauthorized");
-        return false;
+    let failure = match request.payload {
+        Payload::Auth { token }
+            if tokio::time::Instant::now() < shared.expiry
+                && token_matches(&shared.token, &token) =>
+        {
+            None
+        }
+        Payload::Auth { .. } => Some("auth failure"),
+        _ => Some("first frame was not auth"),
     };
-
-    if tokio::time::Instant::now() >= shared.expiry || !token_matches(&shared.token, &token) {
-        // 토큰도 헤더도 남기지 않는다 — 출처와 횟수뿐이다.
-        let blocked = shared.record_failure(ip, "auth failure");
+    if let Some(reason) = failure {
+        let blocked = shared.record_failure(ip, reason);
         let (status, message) = if blocked {
             (429, "too many requests")
         } else {
@@ -268,7 +260,7 @@ async fn serve(request: Request, shared: &ServerShared, deadline: tokio::time::I
         &mut send,
         protocol::ok_frame(
             auth_id,
-            &[("expiresAt", serde_json::json!(shared.expires_at))],
+            [("expiresAt", serde_json::json!(shared.expires_at))],
         ),
         shared.timeouts,
     )
@@ -398,12 +390,24 @@ async fn handle_payload(
     shared: &ServerShared,
     connection: &web_transport_quinn::Session,
 ) -> Reply {
+    let resolve = |tab, session: &str| {
+        handlers::resolve_session(
+            &shared.dispatcher,
+            &shared.sessions,
+            shared.epoch,
+            tab,
+            Some(session),
+        )
+    };
+    let reject = |error: handlers::HandlerError| {
+        Reply::Send(protocol::error_frame(id, error.status(), error.message()))
+    };
     match payload {
         Payload::Auth { .. } => {
             // auth 는 첫 프레임 하나뿐이다.
             Reply::Close(protocol::error_frame(id, 400, "bad request"))
         }
-        Payload::Heartbeat => Reply::Send(protocol::ok_frame(id, &[])),
+        Payload::Heartbeat => Reply::Send(protocol::ok_frame(id, [])),
         Payload::State => match handlers::state_bytes(&shared.dispatcher) {
             Ok(snapshot) => Reply::Send(protocol::state_ok_frame(id, &snapshot)),
             Err(error) => Reply::Send(protocol::error_frame(id, error.status(), error.message())),
@@ -417,14 +421,15 @@ async fn handle_payload(
                 &shared.dispatcher,
                 &shared.sessions,
                 shared.epoch,
-                tab,
-                since,
-                session.as_deref(),
+                handlers::ScreenRequest {
+                    tab,
+                    since,
+                    session: session.as_deref(),
+                },
+                None,
             ) {
                 Ok(screen) => screen,
-                Err(error) => {
-                    return Reply::Send(protocol::error_frame(id, error.status(), error.message()))
-                }
+                Err(error) => return reject(error),
             };
             // replay 상한(1 MiB)과 모드 preamble 상한(64개)의 합을 넘는 화면은 계약
             // 위반이다 — 프레임 상한에 걸려 조용히 잘리는 것보다 명시적 오류가 낫다.
@@ -440,29 +445,35 @@ async fn handle_payload(
             }
             Reply::Send(protocol::ok_frame(
                 id,
-                &[
+                [
                     ("endOffset", Value::from(screen.end_offset)),
                     ("reset", Value::from(screen.reset)),
                     ("cols", Value::from(screen.cols)),
                     ("rows", Value::from(screen.rows)),
                     ("session", Value::from(screen.session)),
                     ("sizeOwner", Value::from(screen.size_owner.as_str())),
+                    ("historyEnd", Value::from(screen.history_end)),
                     ("bytes", Value::from(protocol::encode_bytes(&screen.bytes))),
                 ],
             ))
         }
-        Payload::Input { tab, session, data } => {
-            let pty = match handlers::resolve_session(
-                &shared.dispatcher,
-                &shared.sessions,
-                shared.epoch,
-                tab,
-                Some(&session),
-            ) {
+        Payload::History { tab, session, at } => {
+            let pty = match resolve(tab, &session) {
                 Ok(pty) => pty,
-                Err(error) => {
-                    return Reply::Send(protocol::error_frame(id, error.status(), error.message()))
-                }
+                Err(error) => return reject(error),
+            };
+            match tokio::task::spawn_blocking(move || pty.history_page(at)).await {
+                Ok(Ok(page)) => Reply::Send(protocol::ok_frame(
+                    id,
+                    [("page", serde_json::to_value(page).unwrap())],
+                )),
+                _ => Reply::Send(protocol::error_frame(id, 500, "history unavailable")),
+            }
+        }
+        Payload::Input { tab, session, data } => {
+            let pty = match resolve(tab, &session) {
+                Ok(pty) => pty,
+                Err(error) => return reject(error),
             };
             let (done_tx, done_rx) = oneshot::channel();
             let log = Arc::clone(&shared.log);
@@ -507,7 +518,7 @@ async fn handle_payload(
             };
             match timeout(shared.timeouts.frame_io, wait).await {
                 Ok(Some(result)) => match result {
-                    Ok(Ok(())) => Reply::Send(protocol::ok_frame(id, &[])),
+                    Ok(Ok(())) => Reply::Send(protocol::ok_frame(id, [])),
                     Ok(Err(_)) => Reply::Send(protocol::error_frame(id, 500, "write failed")),
                     // 워커가 결과를 보내기 전에 사라진 경우 (프로세스 종료 경로).
                     Err(_) => Reply::Send(protocol::error_frame(id, 500, "write failed")),

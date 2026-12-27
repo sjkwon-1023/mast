@@ -27,6 +27,7 @@ export type RequestPayload =
   | { type: "auth"; token: string }
   | { type: "state" }
   | { type: "screen"; tab: number; query: ScreenQuery | null }
+  | { type: "history"; tab: number; session: string; at: number }
   | { type: "input"; tab: number; session: string; data: string }
   | { type: "heartbeat" };
 
@@ -53,6 +54,8 @@ export function encodeRequestFrame(id: number, payload: RequestPayload): Uint8Ar
       }
       return encodeFrame(body);
     }
+    case "history":
+      return encodeFrame({ v: FRAME_VERSION, id, ...payload });
     case "input": {
       const raw = encoder.encode(payload.data);
       if (raw.length > MAX_INPUT_BYTES) throw new FrameError("input over 64 KiB");

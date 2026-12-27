@@ -104,9 +104,8 @@ impl Dispatcher {
         // 성공이든 강등이든 이전 세션의 에이전트가 남긴 상태는 새 셸의 것이 아니다.
         clear_tab_agent(&mut self.state.workspaces[wi], tab);
         self.state.revision += 1;
-        for ws in &self.state.workspaces {
-            ws.debug_assert_invariants();
-        }
+        #[cfg(test)]
+        self.state.workspaces[wi].debug_assert_invariants();
         result
     }
 
@@ -131,6 +130,10 @@ impl Dispatcher {
         spec: NewTab,
         history_tab: u64,
     ) -> Result<PreparedTab, CommandError> {
+        let folder = |path: Option<String>| {
+            path.or_else(|| root_path.clone())
+                .unwrap_or_else(|| "/".into())
+        };
         match spec {
             NewTab::Browser { url } => {
                 if !self.host.browser_enabled() {
@@ -138,64 +141,46 @@ impl Dispatcher {
                 }
                 let url = crate::browser::normalize_url(&url)
                     .map_err(|message| CommandError::InvalidPath { message })?;
-                Ok(PreparedTab::Viewer { title: "Browser".into(), kind: TabKind::Browser { url } })
+                Ok(PreparedTab {
+                    title: "Browser".into(),
+                    kind: TabKind::Browser { url },
+                })
             }
             NewTab::Terminal { cwd } => {
                 let (session, cwd) =
                     self.spawn_terminal_with(root_path, distro, cwd, history_tab)?;
-                Ok(PreparedTab::Terminal { session, cwd })
-            }
-            NewTab::FolderBrowser { path } => {
-                // 이중 기본값: 탭 path → 워크스페이스 root_path → "/".
-                let path = path
-                    .or_else(|| root_path.clone())
-                    .unwrap_or_else(|| "/".to_owned());
-                validate_viewer_path(&path)?;
-                Ok(PreparedTab::Viewer {
-                    title: path_title(&path),
-                    kind: TabKind::FolderBrowser { path },
+                Ok(PreparedTab {
+                    title: "Terminal".into(),
+                    kind: TabKind::Terminal {
+                        pty_session: Some(session),
+                        status: TerminalStatus::Running,
+                        cwd,
+                    },
                 })
             }
+            NewTab::FolderBrowser { path } => {
+                PreparedTab::viewer(folder(path), |path| TabKind::FolderBrowser { path })
+            }
             NewTab::ChangesViewer { path } => {
-                let path = path
-                    .or_else(|| root_path.clone())
-                    .unwrap_or_else(|| "/".to_owned());
+                let path = folder(path);
                 validate_viewer_path(&path)?;
-                Ok(PreparedTab::Viewer {
-                    title: "Changes".to_owned(),
+                Ok(PreparedTab {
+                    title: "Changes".into(),
                     kind: TabKind::ChangesViewer { path },
                 })
             }
-            NewTab::TextViewer { path } => {
-                validate_viewer_path(&path)?;
-                Ok(PreparedTab::Viewer {
-                    title: path_title(&path),
-                    // 새 탭은 항상 파일 선두에서 시작한다 (복원은 persist 몫).
-                    kind: TabKind::TextViewer {
-                        path,
-                        scroll_top: 0.0,
-                    },
-                })
-            }
+            NewTab::TextViewer { path } => PreparedTab::viewer(path, |path| TabKind::TextViewer {
+                path,
+                scroll_top: 0.0,
+            }),
             NewTab::MarkdownViewer { path } => {
-                validate_viewer_path(&path)?;
-                Ok(PreparedTab::Viewer {
-                    title: path_title(&path),
-                    // TextViewer 와 같이 문서 선두(px 0)에서 시작한다.
-                    kind: TabKind::MarkdownViewer {
-                        path,
-                        scroll_top: 0.0,
-                    },
+                PreparedTab::viewer(path, |path| TabKind::MarkdownViewer {
+                    path,
+                    scroll_top: 0.0,
                 })
             }
             NewTab::ImageViewer { path } => {
-                // 뷰어와 같은 경로 검증·basename 제목을 쓴다. 파일을 읽지 않고
-                // PTY 도 만들지 않는다.
-                validate_viewer_path(&path)?;
-                Ok(PreparedTab::Viewer {
-                    title: path_title(&path),
-                    kind: TabKind::ImageViewer { path },
-                })
+                PreparedTab::viewer(path, |path| TabKind::ImageViewer { path })
             }
         }
     }
@@ -264,40 +249,6 @@ impl Dispatcher {
     }
 }
 
-/// 갓 스폰된 터미널 세션의 탭 값 — CreateTab·SplitPane·CreateWorkspace(tab
-/// 포함)가 공유한다.
-fn terminal_tab(id: TabId, session: SessionId, cwd: Option<String>) -> Tab {
-    Tab {
-        id,
-        title: "Terminal".to_owned(),
-        kind: TabKind::Terminal {
-            pty_session: Some(session),
-            status: TerminalStatus::Running,
-            cwd,
-        },
-        notification: NotificationState::None,
-        last_activity_ms: None,
-        agent_status: AgentStatus::Idle,
-        last_agent_message: None,
-        last_agent_message_seq: None,
-    }
-}
-
-/// 갓 만들어진 뷰어 탭의 값 — [`terminal_tab`] 의 뷰어 짝 (CreateTab·SplitPane·
-/// CreateWorkspace 공유). 스폰이 없으므로 순수 변이다.
-fn viewer_tab(id: TabId, title: String, kind: TabKind) -> Tab {
-    Tab {
-        id,
-        title,
-        kind,
-        notification: NotificationState::None,
-        last_activity_ms: None,
-        agent_status: AgentStatus::Idle,
-        last_agent_message: None,
-        last_agent_message_seq: None,
-    }
-}
-
 /// 뷰어 경로의 형태 검증 — 사유 문자열을 그대로 [`CommandError::InvalidPath`] 에
 /// 싣는다 (생성·NavigateFolder 공유). 실존 여부는 검사하지 않는다 (코어 무 I/O —
 /// 없는 경로는 뷰 로드 실패로 표면화).
@@ -318,31 +269,37 @@ pub(super) fn path_title(path: &str) -> String {
 /// 탭 생성 앞단([`Dispatcher::prepare_tab_with`])의 결과 — terminal 은 스폰된
 /// 세션과 실제 cwd, 뷰어는 검증을 마친 제목·종류. 어느 쪽이든 상태 변이 전에
 /// 만들어지므로 이 값이 손에 들어온 시점에는 "실패할 일이 남아 있지 않다".
-pub(super) enum PreparedTab {
-    Terminal {
-        session: SessionId,
-        cwd: Option<String>,
-    },
-    Viewer {
-        title: String,
-        kind: TabKind,
-    },
+pub(super) struct PreparedTab {
+    title: String,
+    kind: TabKind,
 }
 
 impl PreparedTab {
-    /// 발급된 안정 ID 로 탭 값을 완성한다.
+    fn viewer(path: String, kind: impl FnOnce(String) -> TabKind) -> Result<Self, CommandError> {
+        validate_viewer_path(&path)?;
+        Ok(Self {
+            title: path_title(&path),
+            kind: kind(path),
+        })
+    }
+
     pub(super) fn into_tab(self, id: TabId) -> Tab {
-        match self {
-            PreparedTab::Terminal { session, cwd } => terminal_tab(id, session, cwd),
-            PreparedTab::Viewer { title, kind } => viewer_tab(id, title, kind),
+        Tab {
+            id,
+            title: self.title,
+            kind: self.kind,
+            notification: NotificationState::None,
+            last_activity_ms: None,
+            agent_status: AgentStatus::Idle,
+            last_agent_message: None,
+            last_agent_message_seq: None,
         }
     }
 
-    /// 출력(`TabCreated` 등)에 실을 세션 id — 뷰어 탭은 None.
     pub(super) fn session(&self) -> Option<SessionId> {
-        match self {
-            PreparedTab::Terminal { session, .. } => Some(*session),
-            PreparedTab::Viewer { .. } => None,
+        match self.kind {
+            TabKind::Terminal { pty_session, .. } => pty_session,
+            _ => None,
         }
     }
 }

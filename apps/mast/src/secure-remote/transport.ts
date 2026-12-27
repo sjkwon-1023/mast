@@ -21,7 +21,8 @@
 
 import { RemoteError, TransportClosedError } from "../remote/transport";
 import type { RemoteTransport, ScreenReply } from "../remote/transport";
-import { parseSizeOwner } from "../remote/protocol";
+import { isCount, parseHistoryPage, parseSizeOwner } from "../remote/protocol";
+import type { HistoryPage } from "../shared/history";
 import type { ScreenQuery } from "../remote/protocol";
 import { FrameDecoder, FrameError, encodeRequestFrame, parseReply } from "./frames";
 import type { RequestPayload } from "./frames";
@@ -210,7 +211,13 @@ export class WebTransportClient implements RemoteTransport {
     if (decoded === null) throw malformedReply();
     const sizeOwner = body.sizeOwner === undefined ? "desktop" : parseSizeOwner(String(body.sizeOwner));
     if (sizeOwner === null) throw malformedReply();
-    return { meta: { endOffset, reset, cols, rows, session, sizeOwner }, bytes: decoded };
+    const historyEnd = isCount(body.historyEnd) ? body.historyEnd : undefined;
+    return { meta: { endOffset, historyEnd, reset, cols, rows, session, sizeOwner }, bytes: decoded };
+  }
+
+  async fetchHistory(tab: TabId, session: string, at: number): Promise<HistoryPage | null> {
+    const { page } = await this.request({ type: "history", tab, session, at });
+    return parseHistoryPage(page);
   }
 
   async postInput(tab: TabId, session: string, data: string): Promise<void> {
@@ -396,10 +403,6 @@ function defaultFactory(
   // TS 5.9 의 `Uint8Array<ArrayBufferLike>` 와 lib.dom 의 `BufferSource` 제네릭이
   // 맞지 않아 캐스팅한다 — 런타임 값은 그대로 32바이트 Uint8Array 다.
   return new WebTransport(url, options as WebTransportOptions);
-}
-
-function isCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function malformedReply(): RemoteError {

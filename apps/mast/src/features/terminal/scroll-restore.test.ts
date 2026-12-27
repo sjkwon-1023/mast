@@ -14,14 +14,17 @@
 
 import { describe, expect, it, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
+import type { HistoryPage } from "../../shared/history";
 
 const h = vi.hoisted(() => ({
   channel: null as unknown as { onmessage?: (chunk: ArrayBuffer | Uint8Array) => void },
+  read: vi.fn(async (_source: unknown, _at: number): Promise<HistoryPage | null> => null),
   attach: (() => Promise.resolve(new ArrayBuffer(0))) as () => Promise<ArrayBuffer>,
 }));
 
 vi.mock("../../infrastructure/backend", () => ({
   writeStdin: vi.fn(async () => undefined),
+  readHistoryPage: h.read,
   openUrl: vi.fn(async () => undefined),
   attachTerminal: vi.fn(async (_session: number, channel: unknown) => {
     h.channel = channel as typeof h.channel;
@@ -43,21 +46,13 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { TerminalView } from "./view";
 import {
   attachBody,
+  outputFrame,
   cssDimensionsOf,
   installCharMeasureGeometry,
   termOf,
 } from "../../test-helpers";
 
 installCharMeasureGeometry();
-
-/** 채널 프레임 `[u64 LE offset][bytes]`. */
-function frame(offset: number, text: string): ArrayBuffer {
-  const bytes = new TextEncoder().encode(text);
-  const out = new Uint8Array(8 + bytes.byteLength);
-  new DataView(out.buffer).setBigUint64(0, BigInt(offset), true);
-  out.set(bytes, 8);
-  return out.buffer;
-}
 
 function lines(prefix: string, count: number): string {
   return Array.from({ length: count }, (_, i) => `${prefix} ${i}\r\n`).join("");
@@ -76,7 +71,7 @@ function sleep(ms: number): Promise<void> {
 function liveEmitter(): (text: string) => void {
   let offset = 0;
   return (text) => {
-    h.channel.onmessage?.(frame(offset, text));
+    h.channel.onmessage?.(outputFrame(offset, text));
     offset += new TextEncoder().encode(text).byteLength;
   };
 }
@@ -137,27 +132,126 @@ async function freshView(): Promise<TerminalView> {
   return view;
 }
 
-it("일반 터미널은 현재 화면 위로 최근 10,000행까지 보관한다", async () => {
+it("실시간 터미널은 10,000행이 지나도 화면 위 512행만 메모리에 보관한다", async () => {
   const view = await freshView();
   const term = termOf(view);
   try {
     await writeRaw(term, lines("log", 10_000 + term.rows));
     const buffer = term.buffer.active;
-    expect(buffer.baseY).toBe(10_000);
-    expect(buffer.getLine(0)?.translateToString(true)).toBe("log 1");
+    expect(buffer.baseY).toBe(512);
+    expect(buffer.getLine(0)?.translateToString(true)).toBe("log 9489");
   } finally {
     view.dispose();
   }
 });
 
+it("복원으로 맨 위에 도달하면 기다리고 사용자가 막대를 올린 경우에만 이전 파일을 연다", async () => {
+  const view = await freshView();
+  const term = termOf(view);
+  try {
+    h.channel.onmessage?.(outputFrame(0, lines("log", 99 + term.rows), 1000));
+    await writeRaw(term, "");
+    h.read.mockClear();
+    term.scrollToTop();
+    expect(term.buffer.normal.baseY).toBe(100);
+    expect(h.read).not.toHaveBeenCalled();
+    const slider = view.root.querySelector(".scrollbar.vertical .slider")!;
+    slider.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    expect(h.read).toHaveBeenCalledWith({ session: 7 }, 897);
+  } finally {
+    view.dispose();
+  }
+});
+
+it.each([true, false])("600행이 한꺼번에 밀려도 보던 행의 파일을 연다 (파싱 전 휠 %s)", async wheel => {
+  const view = await freshView();
+  const term = termOf(view);
+  const initial = lines("log", 999 + term.rows);
+  h.read.mockClear().mockImplementation(async (_, at) => {
+    const start = Math.floor(at / 128) * 128;
+    const data = Array.from({ length: 128 }, (_, i) => "\nlog " + (start + i)).join("\r");
+    return { first: 0, start, total: 1600, data };
+  });
+  try {
+    h.channel.onmessage?.(outputFrame(0, initial, 1000));
+    await writeRaw(term, "");
+    term.scrollToLine(wheel ? 0 : 250);
+    const b = term.buffer.normal;
+    const first = wheel ? 488 : 738;
+    expect(b.getLine(b.viewportY)?.translateToString(true)).toBe("log " + first);
+    h.channel.onmessage?.(outputFrame(initial.length, lines("later", 600), 1600));
+    if (wheel) view.root.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+    const wanted = wheel ? first - 3 : first;
+    await vi.waitFor(() => expect(h.read).toHaveBeenCalledWith({ session: 7 }, wanted));
+    await writeRaw(term, "");
+    expect(view.root.querySelector('[data-row="' + wanted + '"]')?.textContent).toBe("log " + wanted);
+    expect(view.root.querySelectorAll("[data-row]").length).toBeLessThanOrEqual(384);
+  } finally {
+    h.read.mockReset();
+    view.dispose();
+  }
+});
+
 describe("리로드 스크롤 복원", () => {
+  it("파일을 읽던 탭은 재생 길이와 무관하게 같은 행을 요청한다", async () => {
+    h.read.mockClear();
+    h.attach = () => Promise.resolve(attachBody(lines("new", 750), false));
+    const view = new TerminalView(document.body, 7, undefined, { row: 912 });
+    try {
+      expect(view.rememberedScrollOffset()).toEqual({ row: 912 });
+      await view.attach();
+      await vi.waitFor(() => expect(h.read).toHaveBeenCalledWith({ session: 7 }, 912));
+      expect(h.read).toHaveBeenCalledOnce();
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it("재생에 진행 표시만 남았을 때도 휠로 과거를 열고 갱신 중에 계속 읽는다", async () => {
+    const body = attachBody("55%\r", false);
+    new DataView(body).setBigUint64(0, 2000000n, true);
+    h.attach = () => Promise.resolve(body);
+    const view = new TerminalView(document.body, 7);
+    try {
+      await view.attach();
+      h.read.mockResolvedValueOnce({ first: 0, start: 0, total: 1, data: "previous" });
+      view.root.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      const history = () => view.root.querySelector(".history-viewport")?.textContent;
+      await vi.waitFor(() => expect(history()).toBe("previous"));
+      await writeRaw(termOf(view), "60%\r");
+      expect(history()).toBe("previous");
+      await writeRaw(termOf(view), "\x1b[?3J");
+      expect(history()).toBeUndefined();
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it("재생에서 잘린 512행 이내의 위치도 출력이 가라앉은 뒤 한 번만 요청한다", async () => {
+    h.read.mockClear();
+    const body = attachBody(lines("log", 55), false);
+    new DataView(body).setBigUint64(0, 2000000n, true);
+    h.attach = () => Promise.resolve(body);
+    const view = new TerminalView(document.body, 7, undefined, 90);
+    try {
+      await view.attach();
+      for (let n = 0; n < 8; n++) h.channel.onmessage?.(outputFrame(2000000 + n, "a"));
+      await sleep(80);
+      expect(h.read).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(h.read).toHaveBeenCalledWith({ session: 7 }, -90));
+      expect(h.read).toHaveBeenCalledOnce();
+    } finally {
+      view.dispose();
+    }
+  });
+
   it("기억한 위치가 재인쇄를 지나도 유지된다 — 맨 위로 튀지 않는다", async () => {
     const view = await reloadedView(20);
     const { baseY } = viewportOf(view);
     // 재생만 끝난 시점에 이미 복원이 적용된다.
     expect(viewportOf(view).viewportY).toBe(baseY - 20);
 
-    h.channel.onmessage?.(frame(0, reprint(300)));
+    h.channel.onmessage?.(outputFrame(0, reprint(300)));
     await sleep(400);
 
     const after = viewportOf(view);
@@ -170,7 +264,7 @@ describe("리로드 스크롤 복원", () => {
 
   it("기억이 없으면 하단이다 — 이 개정이 메우는 실패 모양", async () => {
     const view = await reloadedView();
-    h.channel.onmessage?.(frame(0, reprint(300)));
+    h.channel.onmessage?.(outputFrame(0, reprint(300)));
     await sleep(400);
 
     const after = viewportOf(view);
@@ -181,7 +275,7 @@ describe("리로드 스크롤 복원", () => {
 
   it("resume 재인쇄 중 뷰포트가 맨 위에 걸려도 초기 하단을 유지한다", async () => {
     const view = await reloadedView();
-    h.channel.onmessage?.(frame(0, reprint(300)));
+    h.channel.onmessage?.(outputFrame(0, reprint(300)));
     await sleep(30);
     // ED 3 직후 지연된 뷰포트 동기화가 스크롤 래치를 남기는 상태를 재현한다.
     // 실제 사용자 입력은 없으므로 재인쇄가 안정되면 하단이어야 한다.
@@ -195,7 +289,7 @@ describe("리로드 스크롤 복원", () => {
 
   it("resume 중 사용자가 스크롤하면 하단 추적을 취소한다", async () => {
     const view = await reloadedView();
-    h.channel.onmessage?.(frame(0, reprint(300)));
+    h.channel.onmessage?.(outputFrame(0, reprint(300)));
     await sleep(30);
     view.root.dispatchEvent(new Event("wheel"));
     termOf(view).scrollLines(-20);
@@ -212,7 +306,7 @@ describe("리로드 스크롤 복원", () => {
     termOf(view).scrollLines(-20);
     expect(view.rememberedScrollOffset()).toBe(20);
 
-    h.channel.onmessage?.(frame(0, reprint(300)));
+    h.channel.onmessage?.(outputFrame(0, reprint(300)));
     await sleep(400);
 
     const after = viewportOf(view);
@@ -223,7 +317,7 @@ describe("리로드 스크롤 복원", () => {
 
   it("휠 취소 뒤 wipe 가 와도 하단으로 끌어내리지 않는다", async () => {
     const view = await reloadedView(20);
-    h.channel.onmessage?.(frame(0, reprint(300)));
+    h.channel.onmessage?.(outputFrame(0, reprint(300)));
     view.root.dispatchEvent(new Event("wheel"));
     await sleep(400);
 

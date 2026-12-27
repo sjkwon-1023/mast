@@ -8,6 +8,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import { Terminal } from "@xterm/xterm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { HistoryView } from "../../shared/history-view";
 import { openTerminalSearch } from "./search";
 
 vi.mock("../../infrastructure/backend", () => ({
@@ -18,6 +19,7 @@ vi.mock("../../infrastructure/backend", () => ({
   detachTerminal: vi.fn(async () => undefined),
   ackOutput: vi.fn(async () => undefined),
   logLine: vi.fn(async () => undefined),
+  readHistoryPage: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -26,11 +28,11 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
-import { attachTerminal } from "../../infrastructure/backend";
+import { attachTerminal, readHistoryPage } from "../../infrastructure/backend";
 import { TerminalView } from "./view";
 import { WorkspaceView } from "../workspace/workspace-view";
 import { SwitchTracer } from "../workspace/switch-trace";
-import { attachBody, installCharMeasureGeometry, termOf } from "../../test-helpers";
+import { attachBody, deferred, installCharMeasureGeometry, outputFrame, termOf } from "../../test-helpers";
 import type { Pane, StateSnapshot, Tab, Workspace } from "../../shared/types";
 
 // 스크롤백 테스트는 Viewport 가 셀 높이를 알아야 스크롤이 움직인다 (happy-dom 에는 레이아웃이 없다).
@@ -84,16 +86,8 @@ function restoreOffsetOf(view: TerminalView): number | null {
   return (view as unknown as { restoreOffset: number | null }).restoreOffset;
 }
 
-/** 채널 프레임 `[u64 LE offset][bytes]` — 라이브 출력 한 조각. */
-function liveFrame(offset: number, text: string): Uint8Array {
-  const bytes = new TextEncoder().encode(text);
-  const out = new Uint8Array(8 + bytes.byteLength);
-  new DataView(out.buffer).setBigUint64(0, BigInt(offset), true);
-  out.set(bytes, 8);
-  return out;
-}
-
 afterEach(() => {
+  window.getSelection()?.removeAllRanges();
   vi.restoreAllMocks();
   for (const item of created.splice(0)) item.dispose();
   document.body.replaceChildren();
@@ -147,6 +141,134 @@ describe("찾기 줄 (실제 xterm + addon-search)", () => {
 
     findStep(term, input, "");
     expect(statusOf(root)).toBe("");
+  });
+
+  it("실시간 일치와 파일의 같은 문자열 사이를 앞뒤로 순환한다", async () => {
+    const { term, root } = mountTerminal();
+    await write(term, "latest target");
+    const read = vi.fn(async (at: number) => {
+      const start = at === 0 || at === 1 ? 0 : 2;
+      const data = start ? "get\x1b[m\r\nolder target" : "first\r\n가나다 \x1b[31mtar";
+      return { first: 0, total: 4, start, data };
+    });
+    const history = new HistoryView({ root, read, liveRows: () => 0, live: vi.fn(), error: vi.fn() });
+    history.output(4);
+    const bar = openTerminalSearch(term, root, () => {}, history);
+    const input = inputOf(root);
+    expect(findStep(term, input, "target")).toBe(0);
+    expect(read).not.toHaveBeenCalled();
+    const selected = () => window.getSelection()?.anchorNode?.textContent;
+    findStep(term, input, "target");
+    await vi.waitFor(() => expect(selected()).toBe("older target"));
+    findStep(term, input, "target");
+    await vi.waitFor(() => expect(selected()).toBe("tar"));
+    expect(window.getSelection()?.toString()).toBe("target");
+    findStep(term, input, "target");
+    await vi.waitFor(() => expect(history.active).toBe(false));
+    expect(statusOf(root)).toBe("");
+    expect(term.getSelection()).toBe("target");
+    findStep(term, input, "target", true);
+    await vi.waitFor(() => expect(selected()).toBe("tar"));
+    bar.close(true);
+  });
+
+  it.each([false, true])("지난 파일 검색의 선택만 지운다 (다른 곳을 선택함 %s)", async moved => {
+    const { term, root } = mountTerminal();
+    const read = async () => ({ first: 0, start: 0, total: 1, data: "target" });
+    const history = new HistoryView({ root, read, liveRows: () => 0, live: vi.fn(), error: vi.fn() });
+    history.output(1);
+    openTerminalSearch(term, root, () => {}, history);
+    const input = inputOf(root);
+    findStep(term, input, "target");
+    const selection = window.getSelection()!;
+    await vi.waitFor(() => expect(selection.toString()).toBe("target"));
+    if (moved) {
+      const other = document.createElement("span");
+      other.textContent = "keep";
+      document.body.append(other);
+      selection.selectAllChildren(other);
+    }
+    findStep(term, input, "absent");
+    await vi.waitFor(() => expect(statusOf(root)).toBe("No matches"));
+    expect(selection.toString()).toBe(moved ? "keep" : "");
+    pressKey(input, "Escape");
+    expect(selection.toString()).toBe(moved ? "keep" : "");
+  });
+
+  it("표시한 파일 행이 없는 동안에는 검색이 새 출력을 미리 읽지 않는다", async () => {
+    const { term, root } = mountTerminal();
+    const read = vi.fn();
+    const history = new HistoryView({ root, read, liveRows: () => 0, live: vi.fn(), error: vi.fn() });
+    const bar = openTerminalSearch(term, root, () => {}, history);
+    findStep(term, inputOf(root), "future");
+    await vi.waitFor(() => expect(statusOf(root)).toBe("No matches"));
+    expect(read).not.toHaveBeenCalled();
+    bar.close(false);
+  });
+
+  it.each([false, true])("파일이 600행 앞서도 화면에서 이미 찾은 512행을 건너뛴다 (아래쪽 %s)", async down => {
+    const { term, root } = mountTerminal();
+    term.options.scrollback = 512;
+    const lines = Array.from({ length: 1600 }, (_, i) => i === 600 ? "target" : String(i));
+    await write(term, lines.slice(0, 1000 + ROWS).join("\r\n"));
+    const read = vi.fn(async (at: number) => {
+      const start = Math.floor((at < 0 ? 1600 + at : at) / 128) * 128;
+      return { first: 0, start, total: 1600, data: lines.slice(start, start + 128).join("\r\n") };
+    });
+    const history = new HistoryView({ root, read, liveRows: () => term.buffer.normal.baseY, live: vi.fn(), error: vi.fn() });
+    history.output(1000);
+    const bar = openTerminalSearch(term, root, () => {}, history);
+    const input = inputOf(root);
+    expect(findStep(term, input, "target")).toBe(112);
+    findStep(term, input, "target", down);
+    await vi.waitFor(() => expect(statusOf(root)).toBe(""));
+    expect(term.getSelection()).toBe("target");
+    expect(read.mock.calls.map(([at]) => at)).toEqual(down ? [0, 128, 256, 384] : [487, 383, 255, 127]);
+    bar.close(false);
+  });
+
+  it.each([false, true])("자동 줄바꿈이 파일과 실시간 버퍼에 걸친 단어도 찾는다 (아래쪽 %s)", async down => {
+    const { term, root } = mountTerminal();
+    term.options.scrollback = 3;
+    const first = "x".repeat(COLS - 3) + "tar";
+    await write(term, first + "get" + "\r\ny".repeat(7));
+    const buffer = term.buffer.normal;
+    expect(buffer.getLine(0)?.isWrapped).toBe(true);
+    const pending = deferred<void>();
+    const read = async (at: number) => {
+      await pending.promise;
+      return at === 1
+        ? { first: 0, start: 1, total: 4, data: "get\r\ny\r\ny" }
+        : { first: 0, start: 0, total: 4, data: first };
+    };
+    const history = new HistoryView({ root, read, liveRows: () => buffer.baseY, live: vi.fn(), error: vi.fn() });
+    history.output(4);
+    const bar = openTerminalSearch(term, root, () => {}, history);
+    findStep(term, inputOf(root), "target", down);
+    await write(term, "\r\nz");
+    history.output(5);
+    expect(buffer.getLine(0)?.isWrapped).toBe(false);
+    pending.resolve();
+    await vi.waitFor(() => expect(history.active).toBe(true));
+    expect(window.getSelection()?.toString()).toBe("target");
+    bar.close(false);
+  });
+
+  it("표시용 페이지가 늦어도 Esc로 닫은 검색이 과거 화면을 다시 열지 않는다", async () => {
+    const { term, root } = mountTerminal();
+    const page = { first: 0, start: 0, total: 1, data: "target" };
+    const pending = deferred<typeof page>();
+    const read = vi.fn(async () => pending.promise).mockResolvedValueOnce(page);
+    const history = new HistoryView({ root, read, liveRows: () => 0, live: vi.fn(), error: vi.fn() });
+    history.output(page.total);
+    openTerminalSearch(term, root, () => {}, history);
+    const input = inputOf(root);
+    findStep(term, input, "target");
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    pressKey(input, "Escape");
+    pending.resolve(page);
+    await vi.waitFor(() => expect(history.active).toBe(false));
+    expect(root.querySelector(".history-viewport")).toBeNull();
   });
 
   it("스크롤백으로 밀려난 줄도 찾고, 그 줄이 화면에 보이도록 스크롤한다", async () => {
@@ -426,11 +548,27 @@ describe("TerminalView 와 찾기 줄", () => {
     const row = findStep(term, inputOf(view.root), "needle");
     expect(row).toBe(0);
 
-    sent[0].onmessage?.(liveFrame(0, "tail\r\n"));
+    sent[0].onmessage?.(outputFrame(0, "tail\r\n"));
     await settle();
     const { viewportY } = term.buffer.active;
     expect(viewportY).toBeLessThanOrEqual(row!);
     expect(row!).toBeLessThan(viewportY + term.rows);
+  });
+
+  it("뷰를 닫은 뒤 도착한 결과로 다음 파일 페이지를 요청하지 않는다", async () => {
+    vi.mocked(attachTerminal).mockResolvedValueOnce(attachBody("", false, 2));
+    const view = await attachedView();
+    const page = { first: 0, start: 0, total: 2, data: "old" };
+    const pending = deferred<typeof page>();
+    const read = vi.mocked(readHistoryPage).mockResolvedValue(null).mockReturnValueOnce(pending.promise);
+    view.toggleSearch();
+    await vi.waitFor(() => expect(view.root.querySelector(".term-search")).not.toBeNull());
+    findStep(termOf(view), inputOf(view.root), "absent", true);
+    expect(read).toHaveBeenCalledOnce();
+    view.dispose();
+    pending.resolve(page);
+    await settle();
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it("dispose 는 열린 찾기 줄의 애드온도 해제한다", async () => {

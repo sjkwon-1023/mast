@@ -1,0 +1,27 @@
+.history-viewport {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  overflow: hidden auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  color: var(--fg);
+  font: var(--history-font);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.screen-area .history-viewport { padding-inline: 12px; }
+
+.history-viewport::before,
+.history-viewport::after {
+  content: "";
+  display: block;
+}
+
+.history-viewport::before { height: var(--before); }
+.history-viewport::after { height: var(--after); }

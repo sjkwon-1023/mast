@@ -1,63 +1,39 @@
-// 채널 프레임 `[u64 LE offset][bytes]` 파서 — I/O 없는 순수 함수 (vitest 대상).
-// attach_terminal 응답은 `[u64 LE end_offset][u8 first_attach][replay bytes]` 로
-// 최초 attach 플래그 1바이트가 추가된 별도 형식이다 (parseAttachBody).
-
-/** offset 은 chunk 시작 시점의 누적 스트림 오프셋
- *  (attach 응답에서는 스냅샷 끝 오프셋 end_offset). */
+/** 채널은 청크 시작 바이트와 파싱 후의 파일 행 수를 보낸다. */
 export interface Frame {
   offset: number;
+  historyEnd: number;
   bytes: Uint8Array;
 }
 
-export const FRAME_HEADER_BYTES = 8;
+export const FRAME_HEADER_BYTES = 16;
+export const ATTACH_HEADER_BYTES = FRAME_HEADER_BYTES + 1;
 
-/** u64 → JS number 변환: Number.MAX_SAFE_INTEGER(2^53-1) 초과는 정밀도가
- *  깨지므로 명확히 throw 한다 — 세션 출력 누적이 9PB 를 넘는 경우라 실질
- *  도달 불가지만, 조용한 오프셋 왜곡(dedup 오판)보다 loud 실패가 낫다. */
-export function parseFrame(data: ArrayBuffer | Uint8Array): Frame {
+function parseHeader(data: ArrayBuffer | Uint8Array, size: number) {
   const view = data instanceof Uint8Array ? data : new Uint8Array(data);
-  if (view.byteLength < FRAME_HEADER_BYTES) {
-    throw new Error(
-      `frame too short: ${view.byteLength} bytes (need >= ${FRAME_HEADER_BYTES}-byte u64 LE header)`,
-    );
-  }
-  // Uint8Array 가 큰 버퍼의 부분 뷰일 수 있으므로 byteOffset 을 반영한다.
-  const dv = new DataView(view.buffer, view.byteOffset, view.byteLength);
-  const raw = dv.getBigUint64(0, true);
-  if (raw > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new Error(`frame offset ${raw} exceeds Number.MAX_SAFE_INTEGER`);
-  }
-  return { offset: Number(raw), bytes: view.subarray(FRAME_HEADER_BYTES) };
+  if (view.byteLength < size) throw new Error("terminal frame too short");
+  const dv = new DataView(view.buffer, view.byteOffset, size);
+  const count = (i: number) => dv.getUint32(i, true) + dv.getUint32(i + 4, true) * 2 ** 32;
+  const offset = count(0);
+  const historyEnd = count(8);
+  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(historyEnd))
+    throw new Error("frame offset exceeds Number.MAX_SAFE_INTEGER");
+  return { view, offset, historyEnd };
 }
 
-/** attach_terminal 응답 `[u64 LE end_offset][u8 first_attach][replay bytes]`.
- *  `firstAttach` 가 true 면 replay 속 단말 질의는 아직 응답 안 된 라이브 질의라
- *  xterm 자동 응답을 허용해야 하고(억제 시 conhost 가 CPR 대기로 셸이 멈춘다),
- *  false 면 이미 응답된 낡은 질의라 억제해야
- *  한다 (stray `R` 버그). */
+export function parseFrame(data: ArrayBuffer | Uint8Array): Frame {
+  const { view, offset, historyEnd } = parseHeader(data, FRAME_HEADER_BYTES);
+  return { offset, historyEnd, bytes: view.subarray(FRAME_HEADER_BYTES) };
+}
+
+/** 최초 접속의 단말 질의만 아직 응답하지 않은 라이브 질의다. */
 export interface AttachBody {
   endOffset: number;
+  historyEnd: number;
   firstAttach: boolean;
   replay: Uint8Array;
 }
 
-export const ATTACH_HEADER_BYTES = 9;
-
 export function parseAttachBody(data: ArrayBuffer | Uint8Array): AttachBody {
-  const view = data instanceof Uint8Array ? data : new Uint8Array(data);
-  if (view.byteLength < ATTACH_HEADER_BYTES) {
-    throw new Error(
-      `attach body too short: ${view.byteLength} bytes (need >= ${ATTACH_HEADER_BYTES})`,
-    );
-  }
-  const dv = new DataView(view.buffer, view.byteOffset, view.byteLength);
-  const raw = dv.getBigUint64(0, true);
-  if (raw > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new Error(`attach end_offset ${raw} exceeds Number.MAX_SAFE_INTEGER`);
-  }
-  return {
-    endOffset: Number(raw),
-    firstAttach: dv.getUint8(8) !== 0,
-    replay: view.subarray(ATTACH_HEADER_BYTES),
-  };
+  const { view, offset, historyEnd } = parseHeader(data, ATTACH_HEADER_BYTES);
+  return { endOffset: offset, historyEnd, firstAttach: view[FRAME_HEADER_BYTES] !== 0, replay: view.subarray(ATTACH_HEADER_BYTES) };
 }

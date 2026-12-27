@@ -1,10 +1,10 @@
-//! 구조 변경 명령을 실행한다. revision 증가와 최종 불변식 검사는 dispatch가 맡는다.
+//! 구조 변경 명령을 실행한다. revision 증가는 dispatch가 맡는다.
 
 use super::events::recompute_agent_summary;
 use super::tabs::{path_title, validate_viewer_path, PreparedTab};
 use super::{unknown, Command, CommandError, CommandOutput, Dispatcher, Placement, ViewerSpec};
 use crate::model::{
-    AgentStatus, NotificationState, Pane, PaneId, SplitDirection, SplitId, SplitTree, TabId,
+    AgentStatus, NotificationState, Pane, PaneId, SplitDirection, SplitId, SplitTree, Tab, TabId,
     TabKind, Workspace, WorkspaceId,
 };
 
@@ -134,37 +134,18 @@ impl Dispatcher {
             }
 
             Command::MoveWorkspace { workspace, before } => {
-                // 검증을 전부 마친 뒤에 옮긴다 — 중간에 실패하면 반쯤 옮겨진
-                // 목록이 남는다 ("실패 시 상태 불변" 계약, 모듈 doc).
-                let from = self
-                    .state
-                    .workspaces
-                    .iter()
-                    .position(|ws| ws.id == workspace)
-                    .ok_or_else(|| unknown("workspace", workspace.0))?;
-                if let Some(target) = before {
-                    if target == workspace {
-                        // 자기 앞 = 제자리. 옮길 것이 없다 (variant rustdoc).
-                        return Ok(CommandOutput::Done);
-                    }
-                    if !self.state.workspaces.iter().any(|ws| ws.id == target) {
-                        return Err(unknown("workspace", target.0));
-                    }
-                }
-
-                let moved = self.state.workspaces.remove(from);
-                // 삽입 위치는 **뺀 뒤의** 목록에서 다시 찾는다. 빼기 전 인덱스를
-                // 그대로 쓰면 뒤로 옮길 때 한 칸씩 어긋난다.
-                let at = match before {
-                    None => self.state.workspaces.len(),
-                    Some(target) => self
-                        .state
-                        .workspaces
+                let workspaces = &mut self.state.workspaces;
+                let index = |id: WorkspaceId| {
+                    workspaces
                         .iter()
-                        .position(|ws| ws.id == target)
-                        .expect("위에서 존재를 확인했고 그 뒤로 목록은 remove 뿐이다"),
+                        .position(|ws| ws.id == id)
+                        .ok_or_else(|| unknown("workspace", id.0))
                 };
-                self.state.workspaces.insert(at, moved);
+                let from = index(workspace)?;
+                let to = before.map(index).transpose()?.unwrap_or(workspaces.len());
+                let at = to - usize::from(from < to);
+                let moved = workspaces.remove(from);
+                workspaces.insert(at, moved);
                 Ok(CommandOutput::Done)
             }
 
@@ -278,25 +259,7 @@ impl Dispatcher {
                 let (wi, pane, ti) = self.locate_tab(tab)?;
                 let ws = &mut self.state.workspaces[wi];
                 let pane_ref = ws.panes.get_mut(&pane).expect("locate_tab 이 존재를 보장");
-                let removed = pane_ref.tabs.remove(ti);
-                if pane_ref.active_tab == Some(tab) {
-                    // 직전 탭으로 조정. 첫 탭이었으면 (제거 후 index 0 에 온) 다음
-                    // 탭, 마지막 남은 탭이었으면 None.
-                    pane_ref.active_tab = if pane_ref.tabs.is_empty() {
-                        None
-                    } else {
-                        Some(pane_ref.tabs[ti.saturating_sub(1)].id)
-                    };
-                    // 승격도 가시화다: 이 워크스페이스가
-                    // 보이는 중이면 화면에 드러난 승격 탭의 unread 를 내린다.
-                    if self.state.active_workspace == Some(ws.id) {
-                        if let Some(promoted) = pane_ref.active_tab {
-                            if let Some(t) = pane_ref.tabs.iter_mut().find(|t| t.id == promoted) {
-                                t.notification = NotificationState::None;
-                            }
-                        }
-                    }
-                }
+                let removed = remove_tab(pane_ref, ti, self.state.active_workspace == Some(ws.id));
                 // auto-collapse: 마지막 탭이 닫혀 pane 이 비면 pane 자체
                 // 를 collapse 한다 — 단 워크스페이스의 마지막 pane 은 예외로 빈
                 // pane 으로 남긴다 (variant rustdoc 의 규칙 명세 참조).
@@ -319,24 +282,22 @@ impl Dispatcher {
                 let visible = self.state.active_workspace == Some(self.state.workspaces[wi].id);
                 let ws = &mut self.state.workspaces[wi];
                 let target = ws.panes.get(&pane).ok_or_else(|| unknown("pane", pane.0))?;
-                if let Some(b) = before {
-                    if !target.tabs.iter().any(|t| t.id == b) {
-                        return Err(unknown("tab", b.0));
-                    }
-                }
-
+                let to = match before {
+                    None => target.tabs.len(),
+                    Some(id) => target
+                        .tabs
+                        .iter()
+                        .position(|t| t.id == id)
+                        .ok_or_else(|| unknown("tab", id.0))?,
+                };
+                // 같은 pane 안에서 뒤로 옮기면 원래 자리가 빠져 목적지가 한 칸 앞당겨진다.
+                let at = to - usize::from(from == pane && ti < to);
                 let source = ws.panes.get_mut(&from).expect("locate_tab 이 존재를 보장");
-                let mut moved = source.tabs.remove(ti);
-                if from != pane && source.active_tab == Some(tab) {
-                    source.active_tab = source.tabs.get(ti.saturating_sub(1)).map(|t| t.id);
-                    if visible {
-                        if let Some(promoted) = source.active_tab {
-                            if let Some(t) = source.tabs.iter_mut().find(|t| t.id == promoted) {
-                                t.notification = NotificationState::None;
-                            }
-                        }
-                    }
-                }
+                let mut moved = if from == pane {
+                    source.tabs.remove(ti)
+                } else {
+                    remove_tab(source, ti, visible)
+                };
                 let source_empty = source.tabs.is_empty();
 
                 if from != pane {
@@ -346,15 +307,6 @@ impl Dispatcher {
                     ws.active_pane = pane;
                 }
                 let target = ws.panes.get_mut(&pane).expect("위에서 존재를 확인했다");
-                // 삽입 위치는 **뺀 뒤의** 목록에서 다시 찾는다 (MoveWorkspace 와 같은 이유).
-                let at = match before {
-                    None => target.tabs.len(),
-                    Some(b) => target
-                        .tabs
-                        .iter()
-                        .position(|t| t.id == b)
-                        .expect("위에서 존재를 확인했고 그 뒤로 목록은 remove 뿐이다"),
-                };
                 target.tabs.insert(at, moved);
                 if from != pane {
                     target.active_tab = Some(tab);
@@ -516,6 +468,20 @@ enum ViewerSite {
         anchor: PaneId,
         direction: SplitDirection,
     },
+}
+
+fn remove_tab(pane: &mut Pane, index: usize, visible: bool) -> Tab {
+    let removed = pane.tabs.remove(index);
+    if pane.active_tab == Some(removed.id) {
+        // 이전 탭으로, 첫 탭을 닫았으면 다음 탭으로 옮긴다.
+        pane.active_tab = pane.tabs.get_mut(index.saturating_sub(1)).map(|tab| {
+            if visible {
+                tab.notification = NotificationState::None;
+            }
+            tab.id
+        });
+    }
+    removed
 }
 
 fn empty_pane(id: PaneId) -> Pane {

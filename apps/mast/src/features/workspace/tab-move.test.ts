@@ -5,6 +5,7 @@
 // 경로라 attach 는 한 번뿐이어야 하고, 뷰의 DOM 은 새 pane 의 콘텐츠 영역에 있어야 한다.
 
 import { describe, expect, it, vi } from "vitest";
+import { attachBody } from "../../test-helpers";
 
 const h = vi.hoisted(() => ({ attaches: 0 }));
 
@@ -13,9 +14,7 @@ vi.mock("../../infrastructure/backend", () => ({
   openUrl: vi.fn(async () => undefined),
   attachTerminal: vi.fn(async () => {
     h.attaches += 1;
-    const body = new Uint8Array(9);
-    body[8] = 1;
-    return body.buffer;
+    return attachBody();
   }),
   resizeTerminal: vi.fn(async () => undefined),
   detachTerminal: vi.fn(async () => undefined),

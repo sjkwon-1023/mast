@@ -240,23 +240,21 @@ fn startup_failure(message: String) -> anyhow::Error {
     anyhow::Error::msg(message)
 }
 
+pub(crate) fn settings_failure(error: String) -> anyhow::Error {
+    startup_failure(format!(
+        "Mast could not read its settings file: {error}\n\n\
+         Fix the file, or move it aside to use the default settings."
+    ))
+}
+
 /// 첫 탭을 스폰하기 전에 끝나야 한다. 자산 설치는 로컬에서 원자적으로 하며,
 /// .zshrc/.bashrc/.profile 을 수정하거나 그 내용을 실행하지 않는다.
-pub(crate) fn initialize(app: &AppHandle) -> anyhow::Result<()> {
+pub(crate) fn initialize(app: &AppHandle, shell: Option<String>) -> anyhow::Result<()> {
     install_menu(app)?;
     install_terminate_guard(app)?;
     let home = app.path().home_dir()?;
     let config_path = app.path().app_config_dir()?.join("settings.json");
-    // 읽기·파싱 실패를 기본값으로 덮지 않는다 — 사용자가 쓴 shell 이 무시된 채 다른
-    // 셸로 뜨면 무엇이 잘못됐는지 알 길이 없다. 오류 문구에는 이미 절대경로가 들어 있다.
-    let settings = crate::commands::read_ui_settings(app).map_err(|error| {
-        startup_failure(format!(
-            "Mast could not read its settings file: {error}\n\n\
-             Fix the file, or move it aside to use the default settings: {}",
-            config_path.display()
-        ))
-    })?;
-    let (shell, source) = match (settings.shell, std::env::var("MAST_SHELL").ok()) {
+    let (shell, source) = match (shell, std::env::var("MAST_SHELL").ok()) {
         (Some(shell), _) => (shell, ShellSource::Settings),
         (None, Some(shell)) => (shell, ShellSource::MastShellEnv),
         (None, None) => match login_shell() {

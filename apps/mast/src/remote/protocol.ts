@@ -10,11 +10,27 @@
 // 어긋나고, 그 상태가 화면만 보고는 델타 손실인지 렌더 버그인지 구분되지 않는다.
 
 import type { TerminalModes } from "./modes";
+import type { HistoryPage } from "../shared/history";
+
+export function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function parseHistoryPage(value: unknown): HistoryPage | null {
+  if (value === null) return null;
+  const page = value as HistoryPage;
+  if (!isCount(page?.first) || !isCount(page.start) || !isCount(page.total)
+    || page.first > page.start || page.start >= page.total || typeof page.data !== "string"
+    || page.data.length > 128 * 1024)
+    throw new Error("Invalid history page");
+  return page;
+}
 
 /** `session` 은 서버가 만든 `<epoch>:<id>` 지만 이쪽은 불투명 문자열로만
  *  다룬다 — 같은지 다른지만 본다. */
 export interface ScreenMeta {
   endOffset: number;
+  historyEnd?: number;
   reset: boolean;
   cols: number;
   rows: number;
@@ -91,7 +107,8 @@ export function parseScreenMeta(headerGet: (name: string) => string | null): Scr
   if (resetRaw !== "0" && resetRaw !== "1") return null;
   if (sizeOwner === null) return null;
   if (session === null || session === "") return null;
-  return { endOffset, reset: resetRaw === "1", cols, rows, sizeOwner, session };
+  const historyEnd = parseCount(headerGet("X-Mast-History-End")) ?? undefined;
+  return { endOffset, historyEnd, reset: resetRaw === "1", cols, rows, sizeOwner, session };
 }
 
 /** 10진 비음수 정수만 받는다. `Number()` 는 ""·공백·"0x10"·"1e3" 을 전부 받아

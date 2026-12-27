@@ -45,6 +45,7 @@ import { IS_MAC } from "./platform";
 // | `Ctrl+Shift+R` | WebView 리로드 (F5 는 쓰지 않는다 — app/main.ts 주석 참조) | app/main.ts installReloadKey |
 // | `Ctrl+V` / `Ctrl+Shift+V` / `Shift+Insert` | 붙여넣기 (클립보드 → xterm paste) | features/terminal/view.ts customKeyEventHandler |
 // | `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+Insert` (선택 있을 때만) | 복사 — 선택 없는 `Ctrl+C` 는 SIGINT 로 통과. 복사 뒤 선택을 지운다. macOS 는 `⌘C` 이고 선택을 남긴다(Ctrl+C 는 항상 PTY) | features/terminal/interaction.ts `isCopySelectionKey` (기록 뷰도 같은 판정 — features/viewers/record/view.ts) |
+// | `Ctrl+Home` / `Ctrl+End` (macOS Fn+← / Fn+→) | 일반 화면의 첫 출력 / 최신 출력. 과거 페이지에서는 Home·End·PageUp·PageDown·Esc도 탐색에 쓴다. | features/terminal/history.ts (종료 탭 포함) |
 // | `Shift+Enter` (터미널 내) | ESC CR 재작성 — Claude Code 줄바꿈 관례 | features/terminal/view.ts customKeyEventHandler |
 // | `Alt+↑↓←→` (터미널 내, Shift 없이 — **Windows 만**) | xterm 6.0 기본 Alt 시퀀스(`ESC[1;3X`)를 그대로 PTY 로 보낸다. xterm 5.5 의 Alt→Ctrl 재작성(HACK)은 6.0 에서 삭제돼 mast 는 우회하지 않는다. pane 이동은 `Alt+Shift` 계열이라 여기 닿지 않는다 | xterm 기본 (features/terminal/view.ts customKeyEventHandler 는 통과) |
 // | macOS `Option+←` / `Option+→` (터미널 내, Shift·⌘ 없이) | 셸 단어 이동 `ESC b` / `ESC f` (Terminal.app 관례). xterm 6.0 은 이 변환을 삭제했으므로 mast 가 보낸다. `macOptionIsMeta` 설정과 무관. `Option+↑↓` 는 xterm 기본 `ESC[1;3A/B` | features/terminal/interaction.ts::macTerminalKeyAction |

@@ -148,13 +148,16 @@ fn main() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
-            // 로그가 켜져 있다면 **제일 먼저** 연다 — 부팅 자체(상태 복원·재스폰
-            // 파도)가 실기에서 가장 자주 실패하는 구간이라, 그 줄들을 놓치면
-            // 로그를 켠 의미가 절반이다.
-            logfile::init(&handle);
+            let ui = commands::read_ui_settings(&handle);
             #[cfg(target_os = "macos")]
-            platform::macos::initialize(&handle)?;
-            let ui = commands::read_ui_settings(&handle).map_err(std::io::Error::other)?;
+            let ui = ui.map_err(platform::macos::settings_failure)?;
+            #[cfg(not(target_os = "macos"))]
+            let ui = ui.map_err(std::io::Error::other)?;
+            if ui.log == Some(true) {
+                logfile::init(&handle);
+            }
+            #[cfg(target_os = "macos")]
+            platform::macos::initialize(&handle, ui.shell.clone())?;
             let powershell_mode = ui.powershell_mode();
             host::set_powershell_mode(powershell_mode);
             host::set_light_theme(ui.light_theme());
@@ -321,6 +324,7 @@ fn main() {
             // 여는 것이 맞다. 결과는 꺼져 있어도 manage 한다 (`remote` 모듈 doc).
             app.manage(remote::init(
                 &handle,
+                ui.remote.map(|remote| remote.port),
                 Arc::clone(&dispatcher),
                 sessions_for_remote,
             ));
@@ -484,6 +488,7 @@ fn main() {
             presentation::report_pane_geometry,
             // 끝난 터미널 탭의 기록 바이트 (ADR-0018) — 기록 뷰가 마운트 때 1회.
             commands::read_tab_record,
+            commands::read_history_page,
             // 원격 표면의 부팅 결과와 페어링 URL (ADR-0016 결정 9). 상태는 부팅당 1회,
             // 페어링은 다이얼로그를 열 때만.
             remote::remote_status,

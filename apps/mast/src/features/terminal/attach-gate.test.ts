@@ -6,7 +6,7 @@ import { AttachGate } from "./attach-gate";
 import type { Frame } from "./frame";
 
 function frame(offset: number, len: number): Frame {
-  return { offset, bytes: new Uint8Array(len).fill(0xab) };
+  return { offset, historyEnd: offset + len, bytes: new Uint8Array(len).fill(0xab) };
 }
 
 describe("AttachGate", () => {
@@ -26,7 +26,7 @@ describe("AttachGate", () => {
     const tail = frame(20, 7);
     gate.push(tail);
     const result = gate.onSnapshot(20);
-    expect(result.deliver).toEqual([tail.bytes]);
+    expect(result.deliver).toEqual([tail]);
     expect(result.discardedBytes).toBe(10);
   });
 
@@ -38,7 +38,7 @@ describe("AttachGate", () => {
     gate.push(boundary);
     gate.push(stale);
     const result = gate.onSnapshot(100);
-    expect(result.deliver).toEqual([boundary.bytes]);
+    expect(result.deliver).toEqual([boundary]);
     expect(result.discardedBytes).toBe(4);
   });
 
@@ -62,7 +62,7 @@ describe("AttachGate", () => {
     expect(stale.discardedBytes).toBe(20);
     const fresh = frame(50, 6);
     const delivered = gate.push(fresh);
-    expect(delivered.deliver).toEqual([fresh.bytes]);
+    expect(delivered.deliver).toEqual([fresh]);
     expect(delivered.discardedBytes).toBe(0);
   });
 
@@ -82,7 +82,7 @@ describe("AttachGate", () => {
     const f = frame(0, 12);
     gate.push(f);
     const result = gate.onSnapshot(0);
-    expect(result.deliver).toEqual([f.bytes]);
+    expect(result.deliver).toEqual([f]);
     expect(result.discardedBytes).toBe(0);
   });
 

@@ -149,14 +149,16 @@ export function isImageOnlyPaste(data: Pick<DataTransfer, "types" | "getData">):
   return Array.from(data.types).some((type) => type.startsWith("image/"));
 }
 
-export async function copyTerminalSelection(term: Terminal, mac = IS_MAC): Promise<void> {
-  const text = term.getSelection();
+export async function copyTerminalSelection(source: Terminal | Selection, mac = IS_MAC): Promise<void> {
+  const text = "getSelection" in source ? source.getSelection() : source.toString();
   if (text.length === 0) return;
   try {
     await navigator.clipboard.writeText(text);
     // Windows 는 다음 Ctrl+C 가 SIGINT 로 전달되도록 복사 성공 후 선택을 해제한다. macOS 는
     // 복사(⌘C)와 인터럽트(Ctrl+C)가 다른 키라 선택을 남긴다 — Terminal.app 과 같다.
-    if (!mac) term.clearSelection();
+    if (mac) return;
+    if ("clearSelection" in source) source.clearSelection();
+    else if (source.toString() === text) source.removeAllRanges();
   } catch (err) {
     console.error("clipboard write failed", err);
   }

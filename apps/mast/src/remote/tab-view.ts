@@ -11,7 +11,9 @@
 // (`protocol.ts`)가 만들고, 붙여넣기 감싸기에 필요한 모드는 write 가 끝난 뒤의
 // `term.modes` 에서 읽는다 — 그 전까지 입력 컨트롤을 비활성으로 두는 이유다.
 
-import { Terminal } from "@xterm/headless";
+import { Terminal, type IBuffer } from "@xterm/headless";
+import { LIVE_ROWS, onEraseScrollback } from "../shared/history";
+import { HistoryView, visibleRow } from "../shared/history-view";
 
 import { ENTER_DELAY_MS, InputQueue } from "./input-queue";
 import type { InputItem } from "./input-queue";
@@ -58,10 +60,34 @@ export interface TabViewOptions {
   fontPx?: FontPxStore;
 }
 
+// 사용자가 위로 올려 읽는 동안만 글자의 실제 위치를 잰다.
+// PTY에서 접힌 부분은 본문에 개행이 없고, 화면 폭에 따라 한 행의 높이도 달라진다.
+function rowTop(pre: HTMLPreElement, buffer: IBuffer, row: number): number {
+  const node = pre.firstChild;
+  if (!node) return 0;
+  const text = node.textContent!;
+  let offset = 0;
+  for (let i = 1; i <= row; i++) {
+    if (buffer.getLine(i)?.isWrapped) offset += buffer.getLine(i - 1)!.translateToString(true).length;
+    else offset = text.indexOf("\n", offset) + 1;
+    if (!offset || offset >= text.length) return pre.offsetHeight;
+  }
+  const range = document.createRange();
+  range.setStart(node, offset);
+  range.setEnd(node, offset + 1);
+  const out = pre.parentElement!;
+  return range.getBoundingClientRect().top - out.getBoundingClientRect().top + out.scrollTop;
+}
+
 export class TabView {
   readonly root: HTMLElement;
   private readonly outputEl: HTMLDivElement;
+  private readonly screenArea = document.createElement("div");
+  private history: HistoryView | null = null;
+  private truncated = false;
   private readonly preEl: HTMLPreElement;
+  private readonly resize: ResizeObserver;
+  private followedEnd: number | null = 0;
   private readonly scrollKeysEl: HTMLDivElement;
   private readonly noticeEl: HTMLDivElement;
   /** 입력칸에 넣지 못한 원문을 보이는 자리 — 연결이 끊긴 뒤에는 입력칸이
@@ -131,10 +157,8 @@ export class TabView {
    *  사용자가 새로 치는 중인 텍스트를 덮어쓰지 않으면서도 실패 원문을 잃지
    *  않으려고, 입력칸이 비는 순간 되돌린다. */
   private failedPasteText: string | null = null;
-  /** 배달 불확실 경고가 떠 있나 — 성공한 화면 폴은 2초마다 오므로, 그때마다
-   *  이 경고를 지우면 사용자가 읽고 판단할 시간이 없다. 사용자가 직접 다시
-   *  보내거나 새로고침할 때, 또는 더 강한 오류가 덮을 때만 사라진다. */
-  private stickyNotice = false;
+  // 전송 경고와 파일 읽기 실패는 다음 실시간 화면 갱신 때도 유지한다.
+  private stickyNotice: "warn" | "history" | null = null;
   /** 이 인스턴스가 `ESC[?1006h` 를 봤나. `term.modes` 는 추적 **모드**만 알려 주고
    *  리포트 **인코딩**은 알려 주지 않아서, 파서를 직접 들여다보는 수밖에 없다. */
   private sgrMouse = false;
@@ -148,18 +172,17 @@ export class TabView {
 
     const header = document.createElement("header");
     header.className = "bar";
-    const back = document.createElement("button");
-    back.type = "button";
-    back.className = "bar-btn";
-    back.textContent = "‹ Back";
-    back.addEventListener("click", () => this.options.onBack());
+    const back = this.button("‹", "bar-btn bar-back", this.options.onBack);
+    back.setAttribute("aria-label", "Back to workspaces");
     const title = document.createElement("span");
     title.className = "bar-title";
     title.textContent = options.title;
-    const refresh = this.headerButton("↻", "bar-btn bar-refresh", () => this.refresh());
+    const refresh = this.button("↻", "bar-btn bar-refresh", () => this.refresh());
     refresh.setAttribute("aria-label", "Refresh screen");
-    const zoomOut = this.headerButton("A−", "bar-btn", () => this.adjustFont(-FONT_STEP_PX));
-    const zoomIn = this.headerButton("A+", "bar-btn", () => this.adjustFont(FONT_STEP_PX));
+    const zoomOut = this.button("A−", "bar-btn", () => this.adjustFont(-FONT_STEP_PX));
+    const zoomIn = this.button("A+", "bar-btn", () => this.adjustFont(FONT_STEP_PX));
+    zoomOut.setAttribute("aria-label", "Zoom out");
+    zoomIn.setAttribute("aria-label", "Zoom in");
     header.append(back, title, refresh, zoomOut, zoomIn);
 
     this.noticeEl = document.createElement("div");
@@ -186,28 +209,49 @@ export class TabView {
     this.scrollKeysEl = document.createElement("div");
     this.scrollKeysEl.className = "scroll-keys";
     this.scrollKeysEl.hidden = true;
-    this.scrollKeysEl.append(
-      this.actionButton("\u25b2", "scroll-key scroll-up", () => this.scrollTui("up")),
-      this.actionButton("\u25bc", "scroll-key scroll-down", () => this.scrollTui("down")),
-    );
-    const screenArea = document.createElement("div");
+    const up = this.actionButton("\u25b2", "scroll-key scroll-up", () => this.scrollTui("up"));
+    const down = this.actionButton("\u25bc", "scroll-key scroll-down", () => this.scrollTui("down"));
+    up.setAttribute("aria-label", "Scroll up");
+    down.setAttribute("aria-label", "Scroll down");
+    this.scrollKeysEl.append(up, down);
+    const screenArea = this.screenArea;
     screenArea.className = "screen-area";
     screenArea.append(this.outputEl, this.scrollKeysEl);
+    const out = this.outputEl;
+    out.onscroll = () => {
+      const end = out.scrollHeight - out.clientHeight;
+      // WebKit은 폭·키보드·도구 모음 높이를 순서대로 바꾼다. 스크롤 범위 자체가 바뀌면
+      // 중간에 자동 조정된 위치를 사용자가 직접 올린 것으로 처리하지 않는다.
+      if (this.followedEnd !== null && end !== this.followedEnd) return this.followTail();
+      this.followedEnd = end - out.scrollTop <= STICK_TO_BOTTOM_PX ? end : null;
+      if (!this.history || !this.normalScreen()) return;
+      this.updateScrollKeys();
+      if (out.scrollTop <= 0 && this.followedEnd === null && this.hasOlderRows()) this.history.older();
+    };
+    out.addEventListener("wheel", (ev) => {
+      if (ev.deltaY < 0 && out.scrollTop <= 1 && this.normalScreen() && this.hasOlderRows()) this.history?.older();
+    }, { passive: true });
+    this.resize = new ResizeObserver(() => this.followTail());
+    this.resize.observe(out);
+    this.resize.observe(this.preEl);
 
     const composer = document.createElement("div");
     composer.className = "composer";
     this.textEl = document.createElement("textarea");
     this.textEl.className = "composer-text";
-    this.textEl.rows = 2;
+    this.textEl.rows = 1;
+    if (!CSS.supports("field-sizing: content")) this.textEl.style.height = "auto";
+    this.textEl.setAttribute("aria-label", "Terminal input");
     this.textEl.placeholder = "Text to send (empty = Enter)";
     this.textEl.autocapitalize = "off";
     this.textEl.spellcheck = false;
-    this.textEl.addEventListener("input", () => this.restoreFailedTextIfEmpty());
+    this.textEl.addEventListener("input", () => {
+      this.restoreFailedTextIfEmpty();
+      this.sizeComposer();
+    });
     const send = this.actionButton("Send", "composer-send", () => this.send());
     composer.append(this.textEl, send);
 
-    // 크기 모드 — 여기 두는 이유는 헤더가 이미 Back·제목·↻·A−·A+ 로 좁은 폰 폭에
-    // 꽉 차서다. dock 의 첫 줄이라 엄지로 닿고, 키보드가 올라와도 가려지지 않는다.
     const modeRow = document.createElement("div");
     modeRow.className = "mode-row";
     this.mobileBtn = this.modeButton("Mobile", "mode-mobile", () => this.claimMobileSize());
@@ -216,34 +260,25 @@ export class TabView {
 
     const keys = document.createElement("div");
     keys.className = "keys";
-    keys.append(
-      this.actionButton("Stop", "key key-stop", () =>
-        this.enqueue([{ type: "key", key: "ctrlC" }]),
-      ),
-      this.actionButton("Esc", "key", () => this.enqueue([{ type: "key", key: "escape" }])),
-      this.actionButton("↑", "key key-arrow key-up", () =>
-        this.enqueue([{ type: "key", key: "up" }]),
-      ),
-      this.actionButton("↓", "key key-arrow key-down", () =>
-        this.enqueue([{ type: "key", key: "down" }]),
-      ),
-      this.actionButton("←", "key key-arrow key-left", () =>
-        this.enqueue([{ type: "key", key: "left" }]),
-      ),
-      this.actionButton("→", "key key-arrow key-right", () =>
-        this.enqueue([{ type: "key", key: "right" }]),
-      ),
-    );
+    for (const [key, label, name] of [
+      ["ctrlC", "Stop", "key-stop"], ["escape", "Esc", ""],
+      ["left", "←", "key-arrow key-left"], ["up", "↑", "key-arrow key-up"],
+      ["down", "↓", "key-arrow key-down"], ["right", "→", "key-arrow key-right"],
+    ] as const) {
+      keys.append(this.actionButton(label, "key " + name, () => this.enqueue([{ type: "key", key }])));
+    }
 
     const dock = document.createElement("div");
     dock.className = "dock";
+    dock.append(composer);
     if (this.options.transport.postResize) dock.append(modeRow);
-    dock.append(composer, keys);
+    dock.append(keys);
 
     this.root.append(header, this.noticeEl, this.recoveryEl, screenArea, dock);
     this.setInputEnabled(false);
     this.paintSizeMode(this.state.sizeOwner);
     window.addEventListener("pagehide", this.onPageHide);
+    window.addEventListener("keydown", this.onHistoryKey);
     window.addEventListener("pageshow", this.onPageShow);
 
     this.schedule = new PollSchedule({
@@ -291,8 +326,10 @@ export class TabView {
     // `releaseSession` 이다 — ↻ 로 화면 상태가 초기화돼도 남아 있다.
     this.releaseSizeOnLeave();
     window.removeEventListener("pagehide", this.onPageHide);
+    window.removeEventListener("keydown", this.onHistoryKey);
     window.removeEventListener("pageshow", this.onPageShow);
     this.disposed = true;
+    this.resize.disconnect();
     this.closed = true;
     this.unsubscribeClosed?.();
     this.schedule.stop();
@@ -304,6 +341,8 @@ export class TabView {
    *  `closed` 를 세우므로 뒤늦게 정착하는 어떤 콜백도 이 상태를 되돌리지 못한다. */
   private handleTransportClosed(message: string): void {
     this.closed = true;
+    this.history?.close();
+    this.history = null;
     this.schedule.stop();
     this.setInputEnabled(false);
     // 비활성 입력칸의 글자는 폰에서 선택·복사가 되지 않는다 — 입력칸을 비우고
@@ -321,41 +360,26 @@ export class TabView {
     this.setNotice(message);
   }
 
-  /** 버튼을 눌러도 입력칸의 포커스를 뺏지 않는다 — 폰에서는 포커스가 옮겨 가는 순간
-   *  키보드가 내려가서, 보낼 때마다 다시 띄워야 한다. */
   private actionButton(label: string, className: string, onClick: () => void): HTMLButtonElement {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = className;
-    button.textContent = label;
-    button.addEventListener("pointerdown", (event) => event.preventDefault());
-    button.addEventListener("click", onClick);
+    const button = this.button(label, className, onClick);
     this.controls.push(button);
     return button;
   }
 
-  /** 크기 모드 버튼 — 포커스를 뺏지 않고, `controls`(입력 준비 게이트)에도 넣지
-   *  않는다: 화면이 검거나 오류 안내 상태여도 크기는 되돌릴 수 있어야 한다. */
   private modeButton(label: string, className: string, onClick: () => void): HTMLButtonElement {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `mode-btn ${className}`;
-    button.textContent = label;
+    const button = this.button(label, "mode-btn " + className, onClick);
     button.setAttribute("aria-pressed", "false");
-    button.addEventListener("pointerdown", (event) => event.preventDefault());
-    button.addEventListener("click", onClick);
     return button;
   }
 
-  /** 헤더 버튼 — 포커스를 뺏지 않는 것은 actionButton 과 같지만 `controls`(입력
-   *  준비 게이트)에는 넣지 않는다: 글자 크기·새로고침은 입력이 비활성인 상태에서도
-   *  눌려야 한다. */
-  private headerButton(label: string, className: string, onClick: () => void): HTMLButtonElement {
+  // 크기, 글꼴, 새로고침은 입력이 막혔을 때도 쓸 수 있어야 한다.
+  private button(label: string, className: string, onClick: () => void): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
     button.className = className;
     button.textContent = label;
-    button.addEventListener("pointerdown", (event) => event.preventDefault());
+    // WebKit은 pointerdown을 취소하면 터치 뒤 click까지 생략한다. 포커스 이동만 막는다.
+    button.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", onClick);
     return button;
   }
@@ -366,23 +390,48 @@ export class TabView {
     this.applyFont();
   }
 
-  private applyFont(): void {
-    this.preEl.style.fontSize = `${this.fontPx}px`;
+  private sizeComposer(): void {
+    const input = this.textEl;
+    if (input.style.height) {
+      input.style.height = "auto";
+      input.style.height = (input.scrollHeight + input.offsetHeight - input.clientHeight) + "px";
+    }
+    // 여러 줄을 한 번에 교체하면 중간에만 높이가 바뀌어 ResizeObserver가 생략된다.
+    this.followTail();
   }
 
-  /** `tone: "warn"` 은 배달 불확실 경고다 — 화면 폴 성공의 `setNotice(null)` 이
-   *  이 경고만은 지우지 못한다. 다른 안내는 예전처럼 다음 성공 폴이 지운다. */
-  private setNotice(text: string | null, tone: "error" | "warn" = "error"): void {
+  private hasOlderRows(): boolean {
+    return this.truncated || this.term?.buffer.normal.baseY === LIVE_ROWS;
+  }
+
+  private normalScreen(): boolean {
+    return this.term?.buffer.active.type === "normal" && this.term.modes.mouseTrackingMode === "none";
+  }
+
+  private readonly onHistoryKey = (event: KeyboardEvent): void => {
+    if (!this.history || !this.normalScreen() || event.isComposing || event.defaultPrevented) return;
+    if (event.altKey || event.metaKey || event.shiftKey) return;
+    if (event.ctrlKey ? event.key !== "Home" && event.key !== "End" : event.target instanceof HTMLTextAreaElement) return;
+    if (this.history.key(event.key)) event.preventDefault();
+  };
+
+  private applyFont(): void {
+    const apply = () => { this.screenArea.style.fontSize = this.fontPx + "px"; };
+    if (this.history) this.history.remeasure(apply);
+    else apply();
+  }
+
+  private setNotice(text: string | null, tone: "error" | "warn" | "history" = "error"): void {
     if (text === null && this.stickyNotice) return;
     this.noticeEl.textContent = text ?? "";
     this.noticeEl.hidden = text === null;
     this.noticeEl.classList.toggle("notice-warn", text !== null && tone === "warn");
-    this.stickyNotice = text !== null && tone === "warn";
+    this.stickyNotice = text && tone !== "error" ? tone : null;
   }
 
   /** 사용자가 직접 움직였다(새 Send·↻) — 남아 있는 안내를 지운다. */
   private dismissNotice(): void {
-    this.stickyNotice = false;
+    this.stickyNotice = null;
     this.setNotice(null);
   }
 
@@ -534,14 +583,15 @@ export class TabView {
       // 서버 계약상 `since` 없는 요청의 응답은 항상 reset 이다. 아니면 화면을
       // 세울 수 없으므로 상태를 그대로 두고 다음 폴에서 다시 요청한다.
       if (meta.reset) {
-        this.createTerminal(meta.cols, meta.rows, bytes);
+        this.truncated = meta.endOffset > bytes.length;
+        this.createTerminal(reply);
       }
     } else if (needsRecreate(this.state, meta)) {
       // 이어 붙일 수 없는 응답이다 — 받은 바이트를 버리고 인스턴스를 접는다.
       // 다음 폴이 `since` 없이 나가 새 스냅샷으로 다시 세운다.
       this.destroyTerminal();
     } else if (bytes.length > 0) {
-      this.write(bytes);
+      this.write(reply);
     }
     this.knownSession = meta.session;
     this.state = nextRequest(this.state, meta);
@@ -553,7 +603,8 @@ export class TabView {
     this.paintSizeMode(this.state.sizeOwner);
   }
 
-  private createTerminal(cols: number, rows: number, bytes: Uint8Array): void {
+  private createTerminal(reply: ScreenReply): void {
+    const { cols, rows, session, historyEnd } = reply.meta;
     this.destroyTerminal();
     // 크기는 서버(PTY)의 것 — 그래야 replay 가 데스크톱과 같은 줄로 접힌다. 화면에
     // 보이는 줄바꿈은 그 위에 CSS 가 한 번 더 접는 것이다.
@@ -564,7 +615,7 @@ export class TabView {
     const term = new Terminal({
       cols,
       rows,
-      scrollback: MAX_SCREEN_LINES,
+      scrollback: historyEnd === undefined ? MAX_SCREEN_LINES : LIVE_ROWS,
       allowProposedApi: true,
     });
     // 스냅샷 앞에는 서버가 붙인 DEC private mode 재선언이 온다 (ADR-0015) — 켜져
@@ -580,13 +631,67 @@ export class TabView {
     term.parser.registerCsiHandler({ prefix: "?", final: "h" }, trackSgrMouse(true));
     term.parser.registerCsiHandler({ prefix: "?", final: "l" }, trackSgrMouse(false));
     this.term = term;
-    this.write(bytes, () => this.setInputEnabled(true));
+    const { transport, tab } = this.options;
+    const read = transport.fetchHistory?.bind(transport);
+    if (historyEnd !== undefined && read) {
+      this.history = new HistoryView({
+        root: this.screenArea,
+        read: at => read(tab, session, at),
+        opened: () => {
+          if (this.stickyNotice === "history") this.dismissNotice();
+          this.scrollKeysEl.hidden = false;
+        },
+        liveRows: () => term.buffer.normal.baseY,
+        live: (behind, delta) => {
+          const out = this.outputEl;
+          const buffer = term.buffer.normal;
+          this.followedEnd = behind === 0 ? out.scrollHeight - out.clientHeight : null;
+          out.scrollTop = this.followedEnd ?? Math.max(1, rowTop(this.preEl, buffer, buffer.baseY - behind) + delta);
+          this.updateScrollKeys();
+        },
+        error: error => {
+          if (!this.stickyNotice) this.setNotice("Cannot load earlier output: " + describeError(error), "history");
+        },
+      });
+      const clear = () => {
+        this.followedEnd = 0;
+        this.truncated = false;
+        this.history?.close();
+        return false;
+      };
+      term.parser.registerEscHandler({ final: "c" }, clear);
+      onEraseScrollback(term.parser, () => {
+        if (term.buffer.active.type === "normal") clear();
+      });
+    }
+    this.write(reply, () => this.setInputEnabled(true));
   }
 
-  private write(bytes: Uint8Array, then?: () => void): void {
+  private rememberReading(term: Terminal, end?: number) {
+    const history = this.history;
+    if (!history || history.active || this.followedEnd !== null || !this.normalScreen()
+      || end === undefined || history.liveEnd === end) return;
+    const out = this.outputEl;
+    const y = out.scrollTop;
+    const buffer = term.buffer.normal;
+    const top = (i: number) => rowTop(this.preEl, buffer, i);
+    const row = visibleRow(0, buffer.length, y + this.fontPx / 2, top);
+    const at = Math.max(0, (history.liveEnd ?? 0) - buffer.baseY) + row;
+    const delta = y - top(row);
+    const restore = () => {
+      if (history.active || this.followedEnd !== null || !this.normalScreen()) return;
+      const next = at - Math.max(0, end - buffer.baseY);
+      if (next < 0) void history.go(at, { delta });
+      else out.scrollTop = Math.max(1, top(next) + delta);
+    };
+    return { y, restore };
+  }
+
+  private write({ bytes, meta }: ScreenReply, then?: () => void): void {
     const term = this.term;
     if (term === null) return;
     const generation = this.schedule.generation;
+    const reading = this.rememberReading(term, meta.historyEnd);
     term.write(bytes, () => {
       // 이 콜백은 macrotask 로 미뤄질 수 있다(WriteBuffer) — 그 사이 종료가 왔다면
       // render 도, 입력 활성화도 종료 상태를 되돌리지 못하게 한다.
@@ -595,7 +700,11 @@ export class TabView {
       // 넘기지 못한 채 멈추고 이후의 write 는 영영 처리되지 않는다 — 안내문도 없이
       // 검은 화면만 남는다. 실패는 안내문으로 드러내고 루프는 살려 둔다.
       try {
+        // 짧은 줄들로 교체하면 브라우저가 scrollTop을 줄이므로 사용자 이동은 그리기 전에 확인한다.
+        const stayed = reading && this.outputEl.scrollTop === reading.y;
+        this.history?.output(meta.historyEnd);
         this.render(term);
+        if (stayed) reading.restore();
         then?.();
       } catch (error) {
         console.error("screen render failed", error);
@@ -604,29 +713,37 @@ export class TabView {
     });
   }
 
-  /** 맨 아래를 보고 있었으면 따라 내려간다 — 위로 올려 읽는 중이면 자리를 지킨다. */
+  private updateScrollKeys(): void {
+    const out = this.outputEl;
+    // 재접속한 화면이 한 줄짜리 진행률뿐이면 터치 스크롤 자체가 발생하지 않는다.
+    const short = this.hasOlderRows() && out.scrollHeight - out.clientHeight <= STICK_TO_BOTTOM_PX;
+    const show = this.history && (this.history.active || this.followedEnd === null || short);
+    this.scrollKeysEl.hidden = !this.term || (this.normalScreen() && !show);
+  }
+
+  private followTail(): void {
+    if (this.followedEnd !== null) {
+      const out = this.outputEl;
+      this.followedEnd = out.scrollHeight - out.clientHeight;
+      out.scrollTop = this.followedEnd;
+    }
+    this.updateScrollKeys();
+  }
+
   private render(term: Terminal): void {
     const buffer = term.buffer.active;
     const [start, end] = tailRange(buffer.length, MAX_SCREEN_LINES);
     const rows: ScreenRow[] = [];
     for (let y = start; y < end; y += 1) {
       const line = buffer.getLine(y);
-      // trimRight 없이 — 이어 붙일 행의 끝 공백을 살린다. 잘라 내는 것은 joinWrappedRows.
-      rows.push({ text: line?.translateToString(false) ?? "", wrapped: line?.isWrapped ?? false });
+      // xterm은 직접 입력한 공백은 살리고 전각 글자가 넘어가며 남긴 빈 셀만 자른다.
+      rows.push({ text: line?.translateToString(true) ?? "", wrapped: line?.isWrapped ?? false });
     }
     const lines = joinWrappedRows(rows);
-    const out = this.outputEl;
-    const atBottom =
-      out.scrollHeight - out.scrollTop - out.clientHeight <= STICK_TO_BOTTOM_PX;
     this.preEl.textContent = trimTrailingBlank(lines).join("\n");
-    if (atBottom) out.scrollTop = out.scrollHeight;
-    // 대체 화면에는 스크롤백이 없어 우리가 가진 것은 뷰포트 한 장뿐이고, 이전
-    // 내역은 TUI 만 되감을 수 있다. 마우스 추적도 같이 보는 것은 1049 가 재선언
-    // 대상이 아니어서다 (ADR-0015) — 오래 돈 탭은 `?1049h` 가 replay 창 밖으로
-    // 밀려 여기서는 일반 버퍼로 보이지만, 그 안의 TUI 는 여전히 휠을 기다린다.
-    const alt = buffer.type === "alternate";
-    const mouse = term.modes.mouseTrackingMode !== "none";
-    this.scrollKeysEl.hidden = !(alt || mouse);
+    // 1049가 replay에서 밀려난 경우에도 마우스 추적 중인 TUI에 휠을 전달한다.
+    if (!this.normalScreen()) this.history?.close();
+    this.followTail();
   }
 
   /** ▲/▼ — 대체 화면 안에서 도는 프로그램에게 "되감아라"라고 말하는 두 방법.
@@ -638,6 +755,10 @@ export class TabView {
    *  좌표를 실은 원시 바이트)은 절대 보내지 않는다. 좌표가 223 열에서 끊기고,
    *  받는 쪽이 그 형식을 읽지 않으면 그 바이트들이 그대로 입력으로 남는다. */
   private scrollTui(direction: "up" | "down"): void {
+    if (this.history && this.normalScreen()) {
+      this.history.key(direction === "up" ? "Home" : "End");
+      return;
+    }
     const term = this.term;
     if (term !== null && term.modes.mouseTrackingMode !== "none" && this.sgrMouse) {
       this.enqueue([
@@ -660,6 +781,9 @@ export class TabView {
     // 세대를 올려 이 인스턴스로 향하던 응답·write 콜백을 전부 무효화한다.
     this.schedule.bumpGeneration();
     this.setInputEnabled(false);
+    this.history?.close();
+    this.history = null;
+    this.followedEnd = 0;
     this.term?.dispose();
     this.term = null;
   }
@@ -707,12 +831,14 @@ export class TabView {
     // 원문이 있다면 여기서 직접 되돌려야 한다. 아니면 이 Send 가 성공했을 때
     // 그 원문은 입력칸이 다시 빌 때까지 영영 보이지 않는다.
     this.restoreFailedTextIfEmpty();
+    this.sizeComposer();
   }
 
   /** 입력 컨트롤이 아직 비활성이면 빈 배열. 두 번째 이후 항목의 지연이 CR 을
    *  텍스트에서 떼어 놓는 간격이다. */
   private enqueue(actions: InputAction[]): InputItem[] {
     if (!this.inputReady) return [];
+    if (this.history?.active) this.history.live();
     const modes = this.modes();
     const items = actions.map((action, index) => ({
       data: encodeInput(action, modes),
@@ -786,6 +912,7 @@ export class TabView {
     if (failedText !== null) {
       if (this.textEl.value === "") {
         this.textEl.value = failedText;
+        this.sizeComposer();
       } else {
         this.failedPasteText = failedText;
       }

@@ -180,7 +180,7 @@ struct SoakSink {
 }
 
 impl SessionSink for SoakSink {
-    fn on_output(&self, _offset: u64, bytes: &[u8]) -> Delivery {
+    fn on_output(&self, _offset: u64, _history_end: u64, bytes: &[u8]) -> Delivery {
         if !self.saw_output.swap(true, Ordering::Relaxed) {
             let _ = self.tx.send(Ev::FirstOutput);
         }

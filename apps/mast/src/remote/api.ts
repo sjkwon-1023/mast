@@ -6,7 +6,7 @@
 // (ADR-0016 의 한계 절). 그래서 이 페이지는 모델 문자열을 HTML 로 해석되는 자리에 절대
 // 넣지 않는다 — 전부 `textContent` 다 (list-view.ts).
 
-import { parseSizeOwner, parseScreenMeta } from "./protocol";
+import { parseHistoryPage, parseSizeOwner, parseScreenMeta } from "./protocol";
 import type { ScreenQuery, SizeOwner } from "./protocol";
 import { RemoteError } from "./transport";
 import type { RemoteTransport, ScreenReply } from "./transport";
@@ -181,6 +181,10 @@ export async function postResize(
 export const httpTransport: RemoteTransport = {
   fetchState,
   fetchScreen,
+  fetchHistory(tab, session, at) {
+    return withRequest(`/api/tabs/${tab}/history?session=${session}&at=${at}`, {},
+      async response => parseHistoryPage(await response.json()));
+  },
   postInput,
   postResize,
 };

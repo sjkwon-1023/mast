@@ -7,6 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { attachBody } from "../../test-helpers";
 import type { Terminal } from "@xterm/xterm";
 
 const h = vi.hoisted(() => ({
@@ -16,11 +17,7 @@ const h = vi.hoisted(() => ({
 vi.mock("../../infrastructure/backend", () => ({
   writeStdin: h.writeStdin,
   openUrl: vi.fn(async () => undefined),
-  attachTerminal: vi.fn(async () => {
-    const out = new Uint8Array(9);
-    out[8] = 1;
-    return out.buffer;
-  }),
+  attachTerminal: vi.fn(async () => attachBody()),
   resizeTerminal: vi.fn(async () => undefined),
   detachTerminal: vi.fn(async () => undefined),
   ackOutput: vi.fn(async () => undefined),

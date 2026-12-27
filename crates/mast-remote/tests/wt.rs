@@ -40,7 +40,7 @@ const REPLY_DEADLINE: Duration = Duration::from_secs(10);
 struct DropSink;
 
 impl SessionSink for DropSink {
-    fn on_output(&self, _offset: u64, _bytes: &[u8]) -> Delivery {
+    fn on_output(&self, _offset: u64, _history_end: u64, _bytes: &[u8]) -> Delivery {
         Delivery::Dropped
     }
     fn on_osc(&self, _event: &OscEvent) {}
@@ -560,6 +560,33 @@ async fn screen_request(
     }
     send_json(send, &request).await;
     recv_json(recv).await
+}
+
+#[tokio::test]
+async fn history_is_scoped_to_the_session_and_reads_one_page() {
+    let h = Harness::new(TOKEN, default_timeouts());
+    let (_session, mut send, mut recv) = authenticate(&h, TOKEN).await;
+    let screen = screen_request(&mut send, &mut recv, 2, h.tab, None).await;
+    assert_eq!(screen["historyEnd"], 0);
+    let mut request = json!({"v":1,"id":3,"type":"history","tab":h.tab,"session":"0:0","at":0});
+    send_json(&mut send, &request).await;
+    assert_eq!(recv_json(&mut recv).await["status"], 409);
+    h.pty().write(b"seq 1 800\r").unwrap();
+    let deadline = Instant::now() + REPLY_DEADLINE;
+    while !contains(&h.pty().screen_since(None).bytes, b"799\r\n800") {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    request["id"] = json!(4);
+    request["session"] = screen["session"].clone();
+    send_json(&mut send, &request).await;
+    let reply = recv_json(&mut recv).await;
+    assert_eq!(reply["ok"], true);
+    let printed = screen_request(&mut send, &mut recv, 5, h.tab, None).await;
+    assert_eq!(printed["historyEnd"], reply["page"]["total"]);
+    let data = reply["page"]["data"].as_str().unwrap();
+    assert!(data.contains("\n1\r\n2\r"));
+    assert!(!data.contains("\n400\r"));
 }
 
 #[tokio::test]

@@ -160,10 +160,7 @@ function isMetadataLine(body: string): boolean {
     body.startsWith("rename to ") ||
     body.startsWith("copy from ") ||
     body.startsWith("copy to ") ||
-    body.startsWith("Binary files ") ||
-    body === "GIT binary patch" ||
-    body.startsWith("literal ") ||
-    body.startsWith("delta ") ||
+    isBinaryMetadata(body) ||
     body.startsWith("Submodule ") ||
     body.startsWith("Only in ") ||
     body.startsWith("Files ")
@@ -191,25 +188,6 @@ function parsePatch(lines: SourceLine[]): ParsedPatch {
     const line = lines[index];
 
     if (hunk !== null) {
-      const complete = hunk.oldSeen === hunk.oldCount && hunk.newSeen === hunk.newCount;
-      if (complete) {
-        const kind = bodyKind(line.body);
-        if (kind === "marker") {
-          const previous = hunk.entries[hunk.entries.length - 1];
-          if (previous === undefined || previous.markers.length > 0) {
-            malformed = true;
-            break;
-          }
-          previous.markers.push(line.raw);
-          index += 1;
-          continue;
-        }
-        events.push({ kind: "hunk", header: hunk.header, entries: hunk.entries });
-        hunk = null;
-        completedHunk = true;
-        continue;
-      }
-
       const kind = bodyKind(line.body);
       if (kind === "marker") {
         const previous = hunk.entries[hunk.entries.length - 1];
@@ -219,6 +197,12 @@ function parsePatch(lines: SourceLine[]): ParsedPatch {
         }
         previous.markers.push(line.raw);
         index += 1;
+        continue;
+      }
+      if (hunk.oldSeen === hunk.oldCount && hunk.newSeen === hunk.newCount) {
+        events.push({ kind: "hunk", header: hunk.header, entries: hunk.entries });
+        hunk = null;
+        completedHunk = true;
         continue;
       }
       if (kind === null) {

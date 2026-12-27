@@ -68,6 +68,7 @@ export const SHORTCUT_HELP_ROWS: readonly ShortcutHelpRow[] = [
   { windows: "Ctrl+0", mac: "⌘0", label: "Reset text size to the saved setting", type: "zoomReset" },
   { windows: "F2", mac: "Fn+F2", label: "Rename the active workspace", type: "renameWorkspace" },
   // 담당 표면 안내 — 전역 키가 아니다 (type 없음).
+  { windows: "Ctrl+Home / Ctrl+End", mac: "Fn+← / Fn+→", label: "Jump to the first or latest terminal output" },
   { windows: "Ctrl+C / Ctrl+Shift+C", mac: "⌘C", label: "Copy the terminal selection (Ctrl+C with nothing selected still interrupts)" },
   { windows: "Ctrl+V / Ctrl+Shift+V / Shift+Insert", mac: "⌘V", label: "Paste into the terminal" },
   { windows: "Enter / Shift+Enter / Esc", mac: "Enter / ⇧Enter / Esc", label: "In the find bar: search up, search down, close" },

@@ -494,7 +494,11 @@ fn handle(mut stream: TcpStream, ctx: &ServerCtx) {
 
 fn needs_auth(target: &Route) -> bool {
     match target {
-        Route::State | Route::Screen { .. } | Route::Input { .. } | Route::Resize { .. } => true,
+        Route::State
+        | Route::Screen { .. }
+        | Route::History { .. }
+        | Route::Input { .. }
+        | Route::Resize { .. } => true,
         // 정적 자산은 인증이 없다 — 토큰을 담은 페이지 자체를 받아 가는 경로다.
         Route::Static { .. } | Route::NotFound | Route::BadRequest => false,
     }
@@ -539,6 +543,22 @@ fn dispatch(
             ctx.mobile_lease,
             &ctx.log,
         ),
+        Route::History { tab, session, at } => {
+            let pty = match handlers::resolve_session(
+                &ctx.dispatcher,
+                &ctx.sessions,
+                ctx.epoch,
+                tab,
+                session.as_deref(),
+            ) {
+                Ok(pty) => pty,
+                Err(error) => return handlers::http_error(error),
+            };
+            match pty.history_page(at) {
+                Ok(page) => Response::ok("application/json", serde_json::to_vec(&page).unwrap()),
+                Err(_) => Response::error(500, "Internal Server Error", "history unavailable"),
+            }
+        }
         Route::Input { tab, session } => input(stream, ctx, inbound, tab, session.as_deref()),
         Route::Resize { tab, session, mode } => resize(ctx, tab, session.as_deref(), mode),
         Route::Static { key } => handlers::static_asset(&ctx.assets, &key),
@@ -556,7 +576,7 @@ fn resize(ctx: &ServerCtx, tab: u64, session: Option<&str>, mode: ResizeMode) ->
     let session =
         match handlers::resolve_session(&ctx.dispatcher, &ctx.sessions, ctx.epoch, tab, session) {
             Ok(session) => session,
-            Err(error) => return Response::error(error.status(), error.reason(), error.message()),
+            Err(error) => return handlers::http_error(error),
         };
     handlers::resize(&session, mode, ctx.mobile_lease, &ctx.log)
 }
@@ -604,7 +624,7 @@ fn input(
         match handlers::resolve_session(&ctx.dispatcher, &ctx.sessions, ctx.epoch, tab, session) {
             Ok(session) => session,
             Err(error) => {
-                return Response::error(error.status(), error.reason(), error.message());
+                return handlers::http_error(error);
             }
         };
 
@@ -972,9 +992,16 @@ mod tests {
         let mut reply = String::new();
         client.read_to_string(&mut reply).unwrap();
         assert!(reply.starts_with("HTTP/1.1 200 OK\r\n"), "reply: {reply:?}");
-        assert!(sleeps.is_empty(), "연결 단위 일시 오류에는 백오프하지 않는다");
+        assert!(
+            sleeps.is_empty(),
+            "연결 단위 일시 오류에는 백오프하지 않는다"
+        );
         let lines = logs.lock().unwrap().clone();
-        assert_eq!(lines.len(), 2, "60초 창 안에서는 1줄만, 창이 지난 뒤 1줄: {lines:?}");
+        assert_eq!(
+            lines.len(),
+            2,
+            "60초 창 안에서는 1줄만, 창이 지난 뒤 1줄: {lines:?}"
+        );
         assert!(lines
             .iter()
             .all(|line| line.starts_with("remote: transient accept error (continuing): ")));

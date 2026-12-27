@@ -31,7 +31,7 @@ struct ChannelSink {
 }
 
 impl SessionSink for ChannelSink {
-    fn on_output(&self, offset: u64, bytes: &[u8]) -> Delivery {
+    fn on_output(&self, offset: u64, _history_end: u64, bytes: &[u8]) -> Delivery {
         // 테스트가 먼저 끝나 수신자가 drop 된 뒤의 send 실패는 무해하다.
         let _ = self.tx.send(Event::Output {
             offset,
@@ -54,7 +54,7 @@ impl SessionSink for ChannelSink {
 struct DropSink;
 
 impl SessionSink for DropSink {
-    fn on_output(&self, _offset: u64, _bytes: &[u8]) -> Delivery {
+    fn on_output(&self, _offset: u64, _history_end: u64, _bytes: &[u8]) -> Delivery {
         Delivery::Dropped
     }
     fn on_osc(&self, _event: &OscEvent) {}
@@ -376,7 +376,7 @@ fn reattach_resumes_paused_session_with_continuous_offsets() {
     }
     let pre_reattach_count = chunks.len();
 
-    let (end_offset, bytes) = session.reattach();
+    let (end_offset, _, bytes) = session.reattach();
     assert_eq!(
         end_offset, frozen,
         "end_offset must equal bytes_out at reattach"
@@ -627,7 +627,7 @@ fn reattach_reasserts_dec_modes_evicted_from_the_replay_window() {
     );
     wait_for_marker(&rx, "MARK1");
 
-    let (_end_offset, bytes) = session.reattach();
+    let (_end_offset, _, bytes) = session.reattach();
     const PREAMBLE: &[u8] = b"\x1b[?25l\x1b[?2004h";
     assert!(
         bytes.starts_with(PREAMBLE),
@@ -652,7 +652,7 @@ fn reattach_preamble_carries_the_latest_value_of_a_mode() {
         small_replay_opts(),
     );
     wait_for_marker(&rx, "MARK1");
-    let (_, before) = session.reattach();
+    let (_, _, before) = session.reattach();
     assert!(
         before.starts_with(b"\x1b[?25l\x1b[?2004h"),
         "bracketed paste must still be on before the script turns it off"
@@ -660,7 +660,7 @@ fn reattach_preamble_carries_the_latest_value_of_a_mode() {
 
     session.write(b"\n").expect("release the script's read");
     wait_for_marker(&rx, "MARK2");
-    let (_, after) = session.reattach();
+    let (_, _, after) = session.reattach();
     assert!(
         after.starts_with(b"\x1b[?25l\x1b[?2004l"),
         "the preamble must follow the reset, not re-assert the stale value"
@@ -678,7 +678,7 @@ fn a_terminal_reset_empties_the_reattach_preamble() {
         small_replay_opts(),
     );
     wait_for_marker(&rx, "MARK1");
-    let (_, before) = session.reattach();
+    let (_, _, before) = session.reattach();
     assert!(
         before.starts_with(b"\x1b[?25l\x1b[?2004h"),
         "the modes must be tracked before the reset"
@@ -686,7 +686,7 @@ fn a_terminal_reset_empties_the_reattach_preamble() {
 
     session.write(b"\n").expect("release the script's read");
     wait_for_marker(&rx, "MARK2");
-    let (_, after) = session.reattach();
+    let (_, _, after) = session.reattach();
     // RIS 가 추적 맵을 비웠고 원본 시퀀스는 evict 됐으므로, 스냅샷 어디에도 private
     // mode 바이트가 남아 있으면 안 된다.
     assert!(
@@ -875,7 +875,7 @@ fn screen_since_leaves_flow_and_reattach_untouched() {
 
     // reattach 는 그대로 동작해야 한다 — 관측이 그 앞에 끼어들어도 스냅샷 경계와
     // preamble 이 달라지지 않는다.
-    let (end_offset, bytes) = session.reattach();
+    let (end_offset, _, bytes) = session.reattach();
     assert_eq!(end_offset, before.bytes_out);
     assert!(bytes.starts_with(b"\x1b[?2004h"));
     assert_eq!(
@@ -1066,13 +1066,47 @@ fn spawn_marked_with_modes_then_exit() -> (PtySession, Receiver<Event>) {
     )
 }
 
-/// exit 이벤트 뒤 sink 채널이 조용해질 때까지 비운다. 리더는 waiter 와 다른
-/// 스레드라 `alive` 가 내려간 뒤에도 마지막 chunk 를 `replay.push` 하는 중일 수
-/// 있고(`take_record` rustdoc 의 tail 경합), 리더는 **push 를 마친 뒤** `on_output`
-/// 을 부르므로 채널의 정적이 곧 "그 push 는 이미 끝났다"다. 계약이 보장하지 않는
-/// 순간을 가정하는 대신 관측으로 확정하는 자리다.
-fn drain_until_quiet(rx: &Receiver<Event>) {
-    while rx.recv_timeout(Duration::from_millis(200)).is_ok() {}
+#[test]
+fn exit_during_an_osc_callback_keeps_replay_and_history_on_the_same_chunk() {
+    struct Gate {
+        tx: Sender<Event>,
+        release: Mutex<Receiver<()>>,
+    }
+    impl SessionSink for Gate {
+        fn on_output(&self, _: u64, _: u64, _: &[u8]) -> Delivery {
+            Delivery::Dropped
+        }
+        fn on_osc(&self, event: &OscEvent) {
+            let _ = self.tx.send(Event::Osc(event.clone()));
+            let _ = self.release.lock().unwrap().recv_timeout(TIMEOUT);
+        }
+        fn on_exit(&self, code: Option<u32>) {
+            let _ = self.tx.send(Event::Exit(code));
+        }
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let (done, release) = mpsc::channel();
+    let script = r"stty -echo; seq 1 600; printf 'LAST\n\033]0;hold\007'; read -r _";
+    let sink = Gate {
+        tx,
+        release: Mutex::new(release),
+    };
+    let session =
+        PtySession::spawn(sh_c_spec(script), Box::new(sink), SessionOptions::default()).unwrap();
+    assert!(matches!(
+        rx.recv_timeout(TIMEOUT),
+        Ok(Event::Osc(OscEvent::Osc0Title(_)))
+    ));
+    session.write(b"\n").unwrap();
+    assert_eq!(wait_for_exit(&rx), Some(0));
+    let total = session.history_page(-1).unwrap().unwrap().total;
+    let bytes = session.take_record().unwrap();
+    let _archive = session.finish_history().unwrap().unwrap();
+    done.send(()).unwrap();
+    assert_eq!(total, 578);
+    assert!(contains(&bytes, b"LAST"));
+    assert!(contains(&bytes, b"\x1b]0;hold\x07"));
 }
 
 #[test]
@@ -1101,7 +1135,6 @@ fn take_record_after_exit_returns_the_last_screen_and_empties_the_replay() {
 
     session.write(b"\n").expect("release the script's read");
     assert_eq!(wait_for_exit(&rx), Some(3));
-    drain_until_quiet(&rx);
 
     let record = session.take_record().expect("끝난 세션은 기록을 내준다");
     assert!(
@@ -1122,7 +1155,6 @@ fn a_second_take_record_finds_nothing_left_to_record() {
     wait_for_marker(&rx, "MARK1");
     session.write(b"\n").expect("release the script's read");
     wait_for_exit(&rx);
-    drain_until_quiet(&rx);
 
     let first = session.take_record().expect("첫 호출은 기록을 내준다");
     assert!(

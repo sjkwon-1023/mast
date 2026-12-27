@@ -5,6 +5,7 @@ import {
   INITIAL_VIEW_STATE,
   needsRecreate,
   nextRequest,
+  parseHistoryPage,
   parseScreenMeta,
   screenQuery,
 } from "./protocol";
@@ -187,4 +188,14 @@ describe("encodeInput", () => {
       encodeInput({ type: "wheel", direction: "up", ...at }, { ...off, bracketedPasteMode: true }),
     ).toBe("\x1b[<64;60;15M");
   });
+});
+
+it("두 원격 경로에서 잘못된 범위나 한 페이지를 넘는 데이터는 화면에 붙이지 않는다", () => {
+  const page = { first: 3, start: 4, total: 5, data: "정상" };
+  expect(parseHistoryPage(page)).toEqual(page);
+  expect(parseHistoryPage(null)).toBeNull();
+  for (const bad of [undefined, { ...page, first: 6 }, { ...page, start: 5 },
+    { ...page, data: "x".repeat(128 * 1024 + 1) }]) {
+    expect(() => parseHistoryPage(bad)).toThrow("Invalid history page");
+  }
 });

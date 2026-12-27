@@ -117,6 +117,7 @@ export class ListView {
       const row = document.createElement("button");
       row.type = "button";
       row.className = "tab";
+      row.dataset.id = String(tab.id);
       // 점은 워크스페이스 파생 상태가 아니라 **탭 자신의 agentStatus** 로 판정한다 —
       // 한 워크스페이스에서 둘이 동시에 기다리면 두 행 모두 점을 갖고, 하나만
       // 풀려도 그 행에서만 사라진다. OSC 는 PTY 세션에서만 오므로 상태를 가진

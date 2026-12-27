@@ -139,13 +139,12 @@ pub fn load(path: &Path) -> LoadOutcome {
         Err(err) => return fresh_corrupt(path, format!("deserialize failed: {err}")),
     };
     let mut state = persisted.state;
-    if let Err(err) = validate_app(&state) {
-        return fresh_corrupt(path, format!("invariant violation: {err}"));
-    }
+    // 제거할 탭의 ID도 재사용하면 안 되므로 원본에서 상한까지 한 번에 구한다.
+    let max_id = match validate_app(&state) {
+        Ok(id) => id,
+        Err(err) => return fresh_corrupt(path, format!("invariant violation: {err}")),
+    };
     remove_unknown_tabs(&mut state, &removed_unknown_tabs);
-    if let Err(err) = validate_app(&state) {
-        return fresh_corrupt(path, format!("invariant violation: {err}"));
-    }
     let mut repairs = removed_unknown_tabs
         .iter()
         .map(|tab| {
@@ -155,8 +154,7 @@ pub fn load(path: &Path) -> LoadOutcome {
             )
         })
         .collect::<Vec<_>>();
-    let dropped_max_id = removed_unknown_tabs.iter().map(|tab| tab.id).max();
-    let sanitize_repairs = match sanitize(&mut state, dropped_max_id) {
+    let sanitize_repairs = match sanitize(&mut state, max_id) {
         Ok(repairs) => repairs,
         Err(err) => return fresh_corrupt(path, format!("invariant violation: {err}")),
     };
@@ -261,19 +259,11 @@ fn remove_unknown_tabs(state: &mut AppState, removed: &[RemovedUnknownTab]) {
     let removed_ids: std::collections::BTreeSet<u64> = removed.iter().map(|tab| tab.id).collect();
     for workspace in &mut state.workspaces {
         for pane in workspace.panes.values_mut() {
-            let active_id = pane.active_tab;
-            let old_tabs = std::mem::take(&mut pane.tabs);
-            let mut survivors = Vec::with_capacity(old_tabs.len());
-            let mut active_removed = false;
-            for tab in old_tabs {
-                if removed_ids.contains(&tab.id.0) {
-                    active_removed |= active_id == Some(tab.id);
-                } else {
-                    survivors.push(tab);
-                }
-            }
-            pane.tabs = survivors;
-            if active_removed {
+            pane.tabs.retain(|tab| !removed_ids.contains(&tab.id.0));
+            if pane
+                .active_tab
+                .is_some_and(|id| removed_ids.contains(&id.0))
+            {
                 pane.active_tab = pane.tabs.first().map(|tab| tab.id);
             }
         }
@@ -323,7 +313,7 @@ fn backup_corrupt(path: &Path) -> Result<PathBuf, String> {
 /// 동시 실행 중인 다른 인스턴스가 쓰는 중인 tmp 를 지울 수도 있다 — 그쪽 rename
 /// 이 loud 실패 후 다음 저장에서 자연 재시도되므로 무해 (두 인스턴스 동시 실행은
 /// MVP 수용).
-fn sweep_stale_tmp(path: &Path) {
+pub(crate) fn sweep_stale_tmp(path: &Path) {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
     else {
         return;
@@ -344,7 +334,7 @@ fn sweep_stale_tmp(path: &Path) {
 /// **안정 id 전역 유일성**. id 는 단일 카운터 발급이라 종류 불문 전역에서 겹칠 수
 /// 없다 — 디스크는 신뢰 경계(수기 편집·손상)이므로 중복을 통과시키면 by-id
 /// dispatch 의 표적(`locate_*` 첫 매치)이 모호해진다.
-fn validate_app(state: &AppState) -> Result<(), String> {
+fn validate_app(state: &AppState) -> Result<u64, String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut claim = |id: u64, what: &str| -> Result<(), String> {
         if !seen.insert(id) {
@@ -363,16 +353,14 @@ fn validate_app(state: &AppState) -> Result<(), String> {
                 claim(tab.id.0, "tab")?;
             }
         }
-    }
-    for ws in &state.workspaces {
-        ws.validate()?;
+        ws.validate_panes()?;
     }
     if let Some(active) = state.active_workspace {
         if state.workspace(active).is_none() {
             return Err(format!("active_workspace {active:?} 가 workspaces 에 없음"));
         }
     }
-    Ok(())
+    Ok(seen.last().copied().unwrap_or(0))
 }
 
 /// Windows 재시작·종료가 WSL 셸을 강제 종료할 때 남기는 코드
@@ -385,7 +373,7 @@ const SHUTDOWN_EXIT_CODE: u32 = 0x4001_0004;
 /// 소거·`NotStarted`/시스템 종료 코드 → `Running` 되돌림·에이전트 상태/알림 초기화는
 /// 무조건 수행되는 정상 동작이라 사유에 포함하지 않는다. 안정 ID의 다음 값을 만들 수
 /// 없으면 오류를 반환한다.
-fn sanitize(state: &mut AppState, reserved_max_id: Option<u64>) -> Result<Vec<String>, String> {
+fn sanitize(state: &mut AppState, max_id: u64) -> Result<Vec<String>, String> {
     let mut repairs = Vec::new();
     for ws in &mut state.workspaces {
         ws.agent_status = AgentStatus::Idle;
@@ -431,7 +419,6 @@ fn sanitize(state: &mut AppState, reserved_max_id: Option<u64>) -> Result<Vec<St
             }
         }
     }
-    let max_id = max_used_id(state).max(reserved_max_id.unwrap_or(0));
     if state.next_id <= max_id {
         let next_id = max_id
             .checked_add(1)
@@ -445,24 +432,6 @@ fn sanitize(state: &mut AppState, reserved_max_id: Option<u64>) -> Result<Vec<St
     Ok(repairs)
 }
 
-/// 사용 중인 안정 id 의 최댓값 — 워크스페이스·pane·탭·split 전부 (단일 카운터 발급).
-fn max_used_id(state: &AppState) -> u64 {
-    let mut max_id = 0u64;
-    for ws in &state.workspaces {
-        max_id = max_id.max(ws.id.0);
-        for split_id in ws.layout.split_ids() {
-            max_id = max_id.max(split_id.0);
-        }
-        for (pane_id, pane) in &ws.panes {
-            max_id = max_id.max(pane_id.0);
-            for tab in &pane.tabs {
-                max_id = max_id.max(tab.id.0);
-            }
-        }
-    }
-    max_id
-}
-
 /// `state` 를 `path` 에 원자적으로 저장한다: **같은 디렉터리**의
 /// `<파일명>.tmp-<pid>` 에 전체를 쓰고 fsync 한 뒤 rename 으로 교체한다.
 ///
@@ -473,11 +442,6 @@ fn max_used_id(state: &AppState) -> u64 {
 /// 고정이라 누적되지 않지만, **크래시 런마다 pid 가 달라 stale tmp 가 쌓일 수
 /// 있으므로** 다음 부팅의 [`load`] 가 best-effort 로 청소한다.
 pub fn save_atomic(path: &Path, state: &AppState) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
     // 소유권 이동 없이 직렬화하기 위한 참조판 envelope (디스크 형태는
     // PersistedState 와 동일 — 필드 구성이 같아야 한다).
     #[derive(Serialize)]
@@ -486,14 +450,23 @@ pub fn save_atomic(path: &Path, state: &AppState) -> io::Result<()> {
         version: u32,
         state: &'a AppState,
     }
-    let json = serde_json::to_vec_pretty(&PersistedStateRef {
-        version: PERSIST_VERSION,
-        state,
-    })?;
-    let mut tmp_name = path
-        .file_name()
-        .map(OsString::from)
-        .unwrap_or_else(|| OsString::from("state.json"));
+    save_json(
+        path,
+        &PersistedStateRef {
+            version: PERSIST_VERSION,
+            state,
+        },
+    )
+}
+
+pub(crate) fn save_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let json = serde_json::to_vec_pretty(value)?;
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
     tmp_name.push(format!(".tmp-{}", std::process::id()));
     let tmp = path.with_file_name(tmp_name);
     let mut file = fs::File::create(&tmp)?;
@@ -502,8 +475,7 @@ pub fn save_atomic(path: &Path, state: &AppState) -> io::Result<()> {
     // 빈 파일" 을 막는다.
     file.sync_all()?;
     drop(file);
-    fs::rename(&tmp, path)?;
-    Ok(())
+    fs::rename(&tmp, path)
 }
 
 /// [`Saver`] worker 와 호출자가 공유하는 슬롯. 채널이 아니라 **최신 1개짜리

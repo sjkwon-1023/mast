@@ -8,14 +8,18 @@
 import { restoreProcessTitle } from "./xterm-mac-mode.test-support";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
+import type { ReadPage } from "../../shared/history";
 
 const h = vi.hoisted(() => ({
+  read: vi.fn<ReadPage>(async () => null),
   writeStdin: vi.fn(async (_session: number, _data: string) => undefined),
   openUrl: vi.fn(async (_url: string) => undefined),
 }));
 
 vi.mock("../../infrastructure/backend", () => ({
   writeStdin: h.writeStdin,
+  readTabRecord: async () => ({ paged: true, body: new TextEncoder().encode("line\r\n".repeat(800)) }),
+  readHistoryPage: (_source: unknown, at: number) => h.read(at),
   openUrl: h.openUrl,
   attachTerminal: vi.fn(async () => attachBody()),
   resizeTerminal: vi.fn(async () => undefined),
@@ -30,11 +34,14 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
+import { attachTerminal } from "../../infrastructure/backend";
+import { RecordView } from "../viewers/record/view";
 import { TerminalView } from "./view";
 import { applyTerminalSettings } from "./settings";
 import { shouldOpenLink } from "./interaction";
 import {
   attachBody,
+  outputFrame,
   cssDimensionsOf,
   installCharMeasureGeometry,
   termOf,
@@ -134,6 +141,7 @@ afterEach(() => {
   document.body.replaceChildren();
   h.writeStdin.mockClear();
   h.openUrl.mockClear();
+  h.read.mockClear();
   applyTerminalSettings({
     fontFamily: null,
     fontSize: null,
@@ -242,6 +250,32 @@ describe("macOS ⌘K", () => {
     expect(await sent()).toEqual([]);
   });
 
+  it.each([
+    { count: 1000, first: 1000, redraw: "" },
+    { count: 7, first: 0, redraw: "\x1b[H\x1b[2J" },
+  ])("⌘K 이후 화면을 다시 그려도 첫 페이지와 색을 보존한다 ($count)", async ({ count, first, redraw }) => {
+    const view = await attachedView();
+    const term = termOf(view);
+    await write(term, "old\r\n".repeat(count));
+    press(view, "k", { metaKey: true });
+    const [, channel] = vi.mocked(attachTerminal).mock.calls.at(-1)!;
+    const total = first + 801 - term.rows;
+    channel.onmessage(outputFrame(0, redraw + "new\r\n".repeat(800), total));
+    await write(term, "");
+    const start = Math.floor(first / 128) * 128;
+    const data = "\x1b[31m" + Array.from({ length: 128 }, (_, i) =>
+      (start + i < first ? "old" : "new") + (start + i)).join("\r\n");
+    h.read.mockResolvedValueOnce({ first: 0, start, total, data });
+    press(view, "Home");
+    const page = () => view.root.querySelector(".history-viewport");
+    await vi.waitFor(() => expect(page()?.textContent).toContain("new" + first));
+    expect(page()?.textContent).not.toContain("old");
+    expect(page()?.querySelector("span span")?.getAttribute("style")).toContain("color");
+    expect(h.read).toHaveBeenCalledWith(first);
+    expect(h.read).not.toHaveBeenCalledWith(first - 1);
+    expect(await sent()).toEqual([]);
+  });
+
   it("alt 버퍼(vim 등)의 화면은 지우지 않는다", async () => {
     const view = await attachedView();
     const term = termOf(view);
@@ -262,12 +296,61 @@ describe("macOS Fn+↑/↓/←/→ (PageUp/PageDown/Home/End)", () => {
     press(view, "PageUp");
     expect(term.buffer.active.viewportY).toBe(bottom - (term.rows - 1));
     press(view, "Home");
+    expect(h.read).not.toHaveBeenCalled();
     expect(term.buffer.active.viewportY).toBe(0);
     press(view, "PageDown");
     expect(term.buffer.active.viewportY).toBe(term.rows - 1);
     press(view, "End");
     expect(term.buffer.active.viewportY).toBe(bottom);
     expect(await sent()).toEqual([]);
+  });
+
+  it("단말 질의에는 읽던 위치를 유지하고 한글 조합은 첫 글자부터 실시간 화면에 표시한다", async () => {
+    const view = await attachedView();
+    const term = termOf(view);
+    await write(term, "line\r\n".repeat(800));
+    h.read.mockResolvedValueOnce({ first: 0, start: 0, total: 776, data: "old" });
+    press(view, "Home");
+    const page = () => view.root.querySelector(".history-viewport");
+    await vi.waitFor(() => expect(page()).not.toBeNull());
+    await write(term, "\x1b[6n");
+    expect(page()).not.toBeNull();
+    imeInput(term.textarea!, "insertText", "ㅎ", "ㅎ");
+    term.textarea!.dispatchEvent(keydownWithCode("Process", 229));
+    expect(page()).toBeNull();
+    expect(term.buffer.active.viewportY).toBe(term.buffer.active.baseY);
+    press(view, "ArrowLeft", { metaKey: true });
+    expect((await sent()).join("")).toMatch(/ㅎ\x01$/);
+  });
+
+  it("셸이 끝난 탭도 Fn+←/→로 첫 페이지와 마지막 화면을 오간다", async () => {
+    const view = new RecordView(document.body, 7);
+    try {
+      const { term } = view as unknown as { term: Terminal };
+      await vi.waitFor(() => expect(term.buffer.active.baseY).toBe(512));
+      h.read.mockResolvedValueOnce({ first: 0, start: 0, total: 775, data: "first" });
+      term.textarea!.dispatchEvent(keydown("Home"));
+      await vi.waitFor(() => expect(view.root.querySelector(".history-viewport")?.textContent).toBe("first"));
+      term.textarea!.dispatchEvent(keydown("End"));
+      expect(view.root.querySelector(".history-viewport")).toBeNull();
+      expect(term.buffer.active.viewportY).toBe(512);
+      expect(h.writeStdin).not.toHaveBeenCalled();
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it("파일 응답 전에 Fn+→로 내려가면 늦게 온 첫 페이지를 열지 않는다", async () => {
+    const view = await attachedView();
+    const term = termOf(view);
+    await write(term, "line\r\n".repeat(1024));
+    h.read.mockResolvedValueOnce({ first: 0, start: 0, total: 1000, data: "old" });
+    press(view, "Home");
+    expect(h.read).toHaveBeenCalledWith(0);
+    press(view, "End");
+    expect(await sent()).toEqual([]);
+    expect(term.buffer.active.viewportY).toBe(term.buffer.active.baseY);
+    expect(document.querySelector(".history-viewport")).toBeNull();
   });
 
   it("alt 버퍼나 마우스 추적 중에는 키를 앱(PTY)에 보낸다", async () => {

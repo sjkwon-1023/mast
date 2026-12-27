@@ -115,7 +115,7 @@ impl ChannelSink {
 }
 
 impl SessionSink for ChannelSink {
-    fn on_output(&self, _offset: u64, bytes: &[u8]) -> Delivery {
+    fn on_output(&self, _offset: u64, _history_end: u64, bytes: &[u8]) -> Delivery {
         // offset 은 무시한다 — spike 프론트는 프레이밍 없이 raw 바이트를 그대로
         // 받는 기존 계약을 유지한다 (`[u64 LE offset]` 프레이밍은 새 앱 전용).
         match self.channel.send(InvokeResponseBody::Raw(bytes.to_vec())) {

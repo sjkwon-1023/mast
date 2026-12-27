@@ -42,6 +42,11 @@ pub(crate) enum Payload {
         since: Option<u64>,
         session: Option<String>,
     },
+    History {
+        tab: u64,
+        session: String,
+        at: i64,
+    },
     Input {
         tab: u64,
         session: String,
@@ -95,6 +100,12 @@ pub(crate) fn parse_request(raw: &[u8]) -> Result<Request, RequestError> {
         .and_then(Value::as_str)
         .ok_or(RequestError::BadField("type"))?;
 
+    let tab = || {
+        obj.get("tab")
+            .and_then(Value::as_u64)
+            .ok_or(RequestError::BadField("tab"))
+    };
+    let session = || optional_string(obj, "session")?.ok_or(RequestError::BadField("session"));
     let payload = match kind {
         "auth" => {
             allowed(obj, &["v", "id", "type", "token"])?;
@@ -113,26 +124,27 @@ pub(crate) fn parse_request(raw: &[u8]) -> Result<Request, RequestError> {
         }
         "screen" => {
             allowed(obj, &["v", "id", "type", "tab", "since", "session"])?;
-            let tab = obj
-                .get("tab")
-                .and_then(Value::as_u64)
-                .ok_or(RequestError::BadField("tab"))?;
-            let since = optional_u64(obj, "since")?;
-            let session = optional_string(obj, "session")?;
             Payload::Screen {
-                tab,
-                since,
-                session,
+                tab: tab()?,
+                since: optional_u64(obj, "since")?,
+                session: optional_string(obj, "session")?,
+            }
+        }
+        "history" => {
+            allowed(obj, &["v", "id", "type", "tab", "session", "at"])?;
+            Payload::History {
+                tab: tab()?,
+                session: session()?,
+                at: obj
+                    .get("at")
+                    .and_then(Value::as_i64)
+                    .ok_or(RequestError::BadField("at"))?,
             }
         }
         "input" => {
             allowed(obj, &["v", "id", "type", "tab", "session", "data"])?;
-            let tab = obj
-                .get("tab")
-                .and_then(Value::as_u64)
-                .ok_or(RequestError::BadField("tab"))?;
-            let session =
-                optional_string(obj, "session")?.ok_or(RequestError::BadField("session"))?;
+            let tab = tab()?;
+            let session = session()?;
             let data = obj
                 .get("data")
                 .and_then(Value::as_str)
@@ -288,13 +300,13 @@ pub(crate) async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result
 }
 
 /// `{"v":1,"id":N,"ok":true,...}` — `fields` 는 `v`·`id`·`ok` 를 뺀 나머지다.
-pub(crate) fn ok_frame(id: u64, fields: &[(&str, Value)]) -> Vec<u8> {
+pub(crate) fn ok_frame<const N: usize>(id: u64, fields: [(&str, Value); N]) -> Vec<u8> {
     let mut obj = Map::new();
     obj.insert("v".into(), Value::from(VERSION));
     obj.insert("id".into(), Value::from(id));
     obj.insert("ok".into(), Value::from(true));
     for (name, value) in fields {
-        obj.insert((*name).to_string(), value.clone());
+        obj.insert(name.to_owned(), value);
     }
     serde_json::to_vec(&Value::Object(obj)).expect("response frame serializes")
 }
@@ -480,7 +492,7 @@ mod tests {
 
     #[test]
     fn responses_carry_the_version_and_id() {
-        let ok = ok_frame(5, &[("state", Value::from("x"))]);
+        let ok = ok_frame(5, [("state", Value::from("x"))]);
         let parsed: Value = serde_json::from_slice(&ok).unwrap();
         assert_eq!(parsed["v"], 1);
         assert_eq!(parsed["id"], 5);

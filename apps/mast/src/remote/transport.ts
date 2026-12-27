@@ -9,6 +9,7 @@
 // - [`RemoteError`] 는 요청 하나의 거절이다 (상태 코드 의미는 기존 HTTP 와 같다).
 // - [`TransportClosedError`] 는 연결 자체의 끝이다 — 재연결하지 않고 재스캔 안내만 낸다.
 
+import type { HistoryPage } from "../shared/history";
 import type { ScreenMeta, ScreenQuery, SizeOwner } from "./protocol";
 import type { StateSnapshot, TabId } from "../shared/types";
 
@@ -56,6 +57,7 @@ export function isInputWriteTimedOut(error: unknown): boolean {
 
 export interface RemoteTransport {
   fetchState(): Promise<StateSnapshot>;
+  fetchHistory?(tab: TabId, session: string, at: number): Promise<HistoryPage | null>;
   fetchScreen(tab: TabId, query: ScreenQuery | null): Promise<ScreenReply>;
   postResize?(tab: TabId, session: string, mode: SizeOwner, size?: { cols: number; rows: number }, options?: { keepalive?: boolean }): Promise<{ owner: SizeOwner }>;
   postInput(tab: TabId, session: string, data: string): Promise<void>;

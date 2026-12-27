@@ -69,11 +69,21 @@ export function installCharMeasureGeometry(): void {
   });
 }
 
-/** attach 응답 본문 — 8바이트 LE 오프셋(0), first_attach 1바이트, replay 순이다. */
-export function attachBody(replay = "", firstAttach = true): ArrayBuffer {
+export function outputFrame(offset: number, text: string, historyEnd = 0): ArrayBuffer {
+  const bytes = new TextEncoder().encode(text);
+  const out = new Uint8Array(16 + bytes.length);
+  const view = new DataView(out.buffer);
+  view.setBigUint64(0, BigInt(offset), true);
+  view.setBigUint64(8, BigInt(historyEnd), true);
+  out.set(bytes, 16);
+  return out.buffer;
+}
+
+export function attachBody(replay = "", firstAttach = true, historyEnd = 0): ArrayBuffer {
   const bytes = new TextEncoder().encode(replay);
-  const out = new Uint8Array(9 + bytes.byteLength);
-  out[8] = firstAttach ? 1 : 0;
-  out.set(bytes, 9);
+  const out = new Uint8Array(17 + bytes.byteLength);
+  new DataView(out.buffer).setBigUint64(8, BigInt(historyEnd), true);
+  out[16] = firstAttach ? 1 : 0;
+  out.set(bytes, 17);
   return out.buffer;
 }

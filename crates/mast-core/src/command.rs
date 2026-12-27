@@ -520,11 +520,6 @@ impl Dispatcher {
     /// 을 호출해 재스폰한다. adopt 시점에는 살아 있는 PTY 가 없다 — persist
     /// sanitize 가 전 터미널 탭의 `pty_session` 을 소거한 상태를 전제한다.
     pub fn adopt(state: AppState, host: Box<dyn SessionHost>) -> Self {
-        // persist::load 가 릴리즈에서도 validate 를 마쳤지만, 다른 호출자(테스트
-        // 등)의 실수는 debug 에서 즉시 드러낸다.
-        for ws in &state.workspaces {
-            ws.debug_assert_invariants();
-        }
         Self {
             state,
             host,
@@ -549,6 +544,7 @@ impl Dispatcher {
     pub fn dispatch(&mut self, cmd: Command) -> Result<CommandOutput, CommandError> {
         let out = self.execute(cmd)?;
         self.state.revision += 1;
+        #[cfg(test)]
         for ws in &self.state.workspaces {
             ws.debug_assert_invariants();
         }

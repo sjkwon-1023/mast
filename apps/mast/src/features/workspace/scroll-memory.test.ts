@@ -28,6 +28,14 @@ class FakeStorage implements ScrollMemoryStorage {
 }
 
 describe("ScrollMemory", () => {
+  it("파일의 첫 행도 리로드를 건너 세션별로 한 번만 복원한다", () => {
+    const storage = new FakeStorage();
+    new ScrollMemory(storage).remember(10, 100, { row: 0 });
+    const reloaded = new ScrollMemory(storage);
+    expect(reloaded.take(10, 100)).toEqual({ row: 0 });
+    expect(reloaded.take(10, 100)).toBeUndefined();
+  });
+
   it("기억한 위치를 그 탭으로 돌려준다", () => {
     const memory = new ScrollMemory(null);
     memory.remember(10, 100, 15);
