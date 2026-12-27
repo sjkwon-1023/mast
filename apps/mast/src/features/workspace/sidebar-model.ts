@@ -17,6 +17,7 @@
 // 있어야 한다 (view-reconcile 이 뷰 수명에 대해 하는 일과 같은 구도).
 
 import { activeTerminalCwd } from "../../shared/keys";
+import { isWaitingTab } from "../notifications/needs-input";
 import type { AgentStatus, Workspace, WorkspaceId } from "../../shared/types";
 
 export interface WorkspaceCardModel {
@@ -34,6 +35,7 @@ export interface WorkspaceCardModel {
    *  알림은 agent_status 를 바꾸지 않으므로, 집계 dot 이 없으면
    *  백그라운드 워크스페이스에서 그 알림이 어디에도 안 보인다 (3층 중 워크스페이스 층). */
   unread: boolean;
+  waiting: number;
   /** 활성 pane 터미널 cwd(없으면 rootPath) 축약 (~/ 치환 + 뒤 2세그먼트 유지) — null 이면 null. */
   path: string | null;
 }
@@ -112,18 +114,27 @@ export function sidebarModel(
   workspaces: Workspace[],
   activeWorkspace: WorkspaceId | null,
 ): WorkspaceCardModel[] {
-  return workspaces.map((ws) => ({
-    workspace: ws.id,
-    name: ws.name,
-    active: ws.id === activeWorkspace,
-    status: ws.agentStatus,
-    statusLabel: STATUS_LABELS[ws.agentStatus],
-    message: firstLine(ws.lastAgentMessage),
-    unread: Object.values(ws.panes).some((pane) =>
-      pane.tabs.some((tab) => tab.notification === "unread"),
-    ),
-    path: abbreviatePath(activeTerminalCwd(ws)),
-  }));
+  return workspaces.map((ws) => {
+    let waiting = 0;
+    let unread = false;
+    for (const pane of Object.values(ws.panes)) {
+      for (const tab of pane.tabs) {
+        if (tab.notification === "unread") unread = true;
+        if (isWaitingTab(tab)) waiting++;
+      }
+    }
+    return {
+      workspace: ws.id,
+      name: ws.name,
+      active: ws.id === activeWorkspace,
+      status: ws.agentStatus,
+      statusLabel: STATUS_LABELS[ws.agentStatus],
+      message: firstLine(ws.lastAgentMessage),
+      unread,
+      waiting,
+      path: abbreviatePath(activeTerminalCwd(ws)),
+    };
+  });
 }
 
 /** 카드 리스트 렌더 판정.
@@ -143,6 +154,7 @@ export function sameCard(a: WorkspaceCardModel, b: WorkspaceCardModel): boolean 
     a.statusLabel === b.statusLabel &&
     a.message === b.message &&
     a.unread === b.unread &&
+    a.waiting === b.waiting &&
     a.path === b.path
   );
 }

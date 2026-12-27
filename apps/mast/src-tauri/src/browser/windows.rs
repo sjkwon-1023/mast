@@ -390,17 +390,16 @@ fn key_name(key: u32) -> Option<String> {
     })
 }
 
-/// 반복 keydown 을 페이지로 넘기지 않고 소비만 하는 단축키 — 메모장 토글(`Ctrl`/`Alt`+`Shift`+`M`),
-/// 대기 탭 이동(`Alt`+`Shift`+`U`), 안내 창(`Alt`+`Shift`+`/`). `shared/keys.ts` 의 같은 조합과 맞춘다.
+/// 토글과 탭 이동이 길게 누르는 동안 반복되지 않도록 프런트의 REPEAT_CONSUMED 와 맞춘다.
 fn is_repeat_consumed_key(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
     let notepad = ctrl != alt && key.eq_ignore_ascii_case("m");
-    let alt_only = alt && !ctrl && (key.eq_ignore_ascii_case("u") || key == "/");
+    let alt_only = alt && !ctrl && ["u", "i", "z", "l", "/"].iter().any(|k| key.eq_ignore_ascii_case(k));
     shift && (notepad || alt_only)
 }
 
 /// `shared/keys.ts::keyAction` 의 Windows 분기가 가로채는 조합 중 페이지 밖을 다루는 것 —
 /// `Ctrl+Tab` 탭 순환, `Alt+Shift+방향키`·`Ctrl+Alt+방향키` pane 이동, `Ctrl`/`Alt`+`Shift`+문자 표
-/// (`CTRL_SHIFT_KEYS`·분할 `D`), `Alt+Shift+U` 대기 탭 이동, `Alt+Shift+/` 안내 창,
+/// (`CTRL_SHIFT_KEYS`·분할 `D`), 대기 탭·직전 탭 이동, 대기 목록·패널 최대화·안내 창,
 /// `Ctrl`/`Alt`+숫자 워크스페이스 전환. 확대(`Ctrl+=/-/0`)와 찾기(`Alt+Shift+F`, 활성 터미널 대상)는 페이지에 남긴다.
 /// 표를 바꾸면 여기도 함께 바꾼다.
 fn is_mast_shortcut(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
@@ -414,10 +413,8 @@ fn is_mast_shortcut(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
         return false;
     }
     if shift {
-        if alt && (key == "u" || key == "/") {
-            return true;
-        }
-        matches!(key, "d" | "w" | "t" | "b" | "n" | "[" | "]" | "q" | "m")
+        is_repeat_consumed_key(key, ctrl, alt, shift)
+            || matches!(key, "d" | "w" | "t" | "b" | "n" | "[" | "]" | "q")
     } else {
         matches!(key.as_bytes(), [b'1'..=b'9'])
     }
@@ -440,6 +437,12 @@ mod tests {
 
     #[test]
     fn only_toggles_and_waiting_tab_block_key_repeat() {
+        for key in ["i", "z", "l"] {
+            assert!(is_mast_shortcut(key, false, true, true));
+            assert!(is_repeat_consumed_key(key, false, true, true));
+            assert!(!is_mast_shortcut(key, true, false, true));
+            assert!(!is_mast_shortcut(key, false, true, false));
+        }
         assert!(is_repeat_consumed_key("m", true, false, true));
         assert!(is_repeat_consumed_key("M", false, true, true));
         assert!(is_repeat_consumed_key("u", false, true, true));

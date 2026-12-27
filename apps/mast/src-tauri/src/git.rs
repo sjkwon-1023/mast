@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mast_core::git::{GitDiff, GitDiffRequest, GitStatus};
+use mast_core::git::{GitDiff, GitDiffRequest, GitStatus, GitTargets};
 
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 const MAX_IN_FLIGHT: usize = 4;
@@ -31,7 +31,11 @@ pub(crate) fn distro(distro: Option<String>) -> Option<String> {
 }
 
 #[tauri::command]
-pub async fn git_status(distro: Option<String>, path: String) -> Result<GitStatus, String> {
+pub async fn git_status(
+    distro: Option<String>,
+    path: String,
+    base: Option<String>,
+) -> Result<GitStatus, String> {
     // 코어 Git 은 `wsl.exe` 로 돈다 — PowerShell 모드에서는 띄우지 않고 거부한다.
     crate::host::require_wsl("Git queries")?;
     // pool 진입 전에 제한해야 빠른 탭 전환이 dispatch 와 공유하는 blocking pool 을
@@ -40,10 +44,26 @@ pub async fn git_status(distro: Option<String>, path: String) -> Result<GitStatu
     let distro = self::distro(distro);
     tauri::async_runtime::spawn_blocking(move || {
         let _slot = slot;
-        mast_core::git::status(distro.as_deref(), &path)
+        match base {
+            Some(reference) => mast_core::git::compare(distro.as_deref(), &path, &reference),
+            None => mast_core::git::status(distro.as_deref(), &path),
+        }
     })
     .await
     .map_err(|err| format!("git_status task join failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn git_targets(distro: Option<String>, root: String) -> Result<GitTargets, String> {
+    crate::host::require_wsl("Git queries")?;
+    let slot = GitSlot::acquire()?;
+    let distro = self::distro(distro);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _slot = slot;
+        mast_core::git::targets(distro.as_deref(), &root)
+    })
+    .await
+    .map_err(|err| format!("git_targets task join failed: {err}"))?
 }
 
 #[tauri::command]

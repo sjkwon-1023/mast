@@ -185,6 +185,9 @@ Most app shortcuts use `Ctrl+Shift` or `Alt+Shift`. Pane navigation also accepts
 | `Ctrl+Shift+[` / `]` or `Alt+Shift+[` / `]` | Previous / next workspace |
 | `Alt+Shift+↑ ↓ ← →` or `Ctrl+Alt+↑ ↓ ← →` | Move to the neighboring pane |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab in the pane |
+| `Alt+Shift+L` (macOS `⌘⇧L`) | Last used tab across workspaces |
+| `Alt+Shift+Z` (macOS `⌘⇧Enter`) | Maximize / restore the focused pane |
+| `Alt+Shift+I` (macOS `⌘⇧I`) | Input needed (all workspaces) |
 | `Alt+Shift+U` (macOS `⌘⇧U`) | Next tab waiting for your input (`Ctrl+Shift+U` goes to the terminal) |
 | `Alt+Shift+F` (macOS `⌘F`) | Find text in the active terminal (Enter searches up from the newest output, Shift+Enter searches down, Esc closes; `Ctrl+Shift+F` goes to the terminal) |
 | `Ctrl+Shift+T` / `Alt+Shift+T` | New terminal tab |

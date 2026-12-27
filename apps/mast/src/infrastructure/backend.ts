@@ -476,9 +476,21 @@ export interface GitChange {
 
 export interface GitStatus {
   root: string;
+  branch: string | null;
   unborn: boolean;
   entries: GitChange[];
   truncated: boolean;
+  comparison?: { base: string; head: string; additions: number; deletions: number };
+}
+
+export interface GitTargets {
+  worktrees: { path: string; branch: string | null }[];
+  refs: string[];
+  truncated: boolean;
+}
+
+export function gitTargets(distro: string | null, root: string): Promise<GitTargets> {
+  return invoke<GitTargets>("git_targets", { distro, root });
 }
 
 export type GitDiffScope = "working" | "staged" | "all";
@@ -487,7 +499,7 @@ export interface GitDiffRequest {
   root: string;
   path: string;
   originalPath: string | null;
-  scope: GitDiffScope;
+  scope: GitDiffScope | { branch: { base: string; head: string } };
   untracked: boolean;
   unborn: boolean;
 }
@@ -498,8 +510,8 @@ export interface GitDiff {
 }
 
 /** Changes 뷰어에 보여 줄 저장소 상태 스냅샷을 읽는다. */
-export function gitStatus(distro: string | null, path: string): Promise<GitStatus> {
-  return invoke<GitStatus>("git_status", { distro, path });
+export function gitStatus(distro: string | null, path: string, base: string | null = null): Promise<GitStatus> {
+  return invoke<GitStatus>("git_status", { distro, path, base });
 }
 
 /** 상태 항목 하나의 제한된 unified diff를 읽는다. */

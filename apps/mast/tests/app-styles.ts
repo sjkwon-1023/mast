@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 
 export function loadAppStyles(): void {
   const style = document.createElement("style");
-  style.textContent = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../src/app/styles.css"), "utf8");
+  const root = join(dirname(fileURLToPath(import.meta.url)), "../src");
+  style.textContent = ["app/styles.css", "features/changes/changes.css"]
+    .map((file) => readFileSync(join(root, file), "utf8")).join("\n");
   document.head.append(style);
 }

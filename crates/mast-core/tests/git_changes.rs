@@ -318,6 +318,21 @@ fn subdirectory_and_bare_container_resolve_to_the_default_worktree() {
     fs::write(main.join("new"), "new\n").unwrap();
     let status = git::status(None, container.path().to_str().unwrap()).unwrap();
     assert_eq!(Path::new(&status.root), main);
+    assert_eq!(status.branch.as_deref(), Some("main"));
+    let targets = git::targets(None, &status.root).unwrap();
+    assert_eq!(targets.worktrees.len(), 2);
+    assert!(targets
+        .worktrees
+        .iter()
+        .any(|wt| Path::new(&wt.path) == main && wt.branch.as_deref() == Some("refs/heads/main")));
+    assert!(targets
+        .worktrees
+        .iter()
+        .any(|wt| Path::new(&wt.path) == other));
+    assert!(git::status(None, other.to_str().unwrap())
+        .unwrap()
+        .entries
+        .is_empty());
     assert_eq!(status.entries[0].path, "new");
     run(&["worktree", "remove", "--force", main.to_str().unwrap()]);
     let error = git::status(None, container.path().to_str().unwrap()).unwrap_err();
@@ -497,4 +512,117 @@ fn working_rename_preserves_staged_changes_at_its_source() {
     let patch = repo.diff(staged_entry, GitScope::Staged, false).text;
     assert!(patch.contains("-base"), "{patch}");
     assert!(patch.contains("+staged"), "{patch}");
+}
+
+#[test]
+fn comparison_is_pinned_to_merge_base_and_head_even_when_head_moves() {
+    let repo = Repo::new();
+    repo.write("notes", "before\n");
+    repo.write("old\tname", "rename me\n");
+    repo.write("gone", "removed\n");
+    repo.commit();
+    let fork = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["branch", "feature"]);
+    repo.write("upstream", "main only\n");
+    repo.commit();
+    repo.git(&["tag", "-a", "baseline", "-m", "base"]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["checkout", "--quiet", "feature"]);
+    repo.git(&["mv", "old\tname", "new\nname"]);
+    repo.git(&["rm", "gone"]);
+    repo.write("notes", "committed\nplus\n");
+    repo.write("-binary", b"bin\0ary");
+    repo.commit();
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    assert!(repo.status().entries.is_empty());
+    repo.write("notes", "work in progress\n");
+    repo.write("untracked", "local only\n");
+    let targets = git::targets(None, repo.path()).unwrap();
+    assert!(targets.refs.contains(&"refs/heads/main".to_owned()));
+    assert!(targets
+        .refs
+        .contains(&"refs/remotes/origin/main".to_owned()));
+    assert!(targets.refs.contains(&"refs/tags/baseline".to_owned()));
+    assert!(!targets.truncated);
+
+    let status = git::compare(None, repo.path(), "refs/heads/main").unwrap();
+    assert_eq!(status.branch.as_deref(), Some("feature"));
+    assert_eq!(status.entries.len(), 4);
+    assert!(!status.truncated);
+    let range = status.comparison.unwrap();
+    assert_eq!(range.base, fork.trim());
+    assert_eq!(range.head, tip.trim());
+    assert_eq!((range.additions, range.deletions), (2, 2));
+    let scope = GitScope::Branch {
+        base: range.base,
+        head: range.head,
+    };
+    repo.commit();
+    let entry = status.entries.iter().find(|e| e.path == "notes").unwrap();
+    let patch = repo.diff(entry, scope.clone(), false).text;
+    assert!(patch.contains("-before\n+committed\n+plus"));
+    assert!(!patch.contains("work in progress"));
+    let renamed = status
+        .entries
+        .iter()
+        .find(|e| e.path == "new\nname")
+        .unwrap();
+    assert_eq!(renamed.original_path.as_deref(), Some("old\tname"));
+    assert!(repo
+        .diff(renamed, scope, false)
+        .text
+        .contains("rename from"));
+    assert!(status
+        .entries
+        .iter()
+        .any(|e| e.path == "gone" && e.index_status == "D"));
+    assert_eq!(
+        repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "feature"
+    );
+}
+
+#[test]
+fn comparison_handles_detached_head_and_rejects_revision_expressions() {
+    let repo = Repo::new();
+    assert_eq!(repo.status().branch.as_deref(), Some("main"));
+    assert!(git::compare(None, repo.path(), "refs/heads/main").is_err());
+    repo.write("test", "original");
+    repo.commit();
+    repo.git(&["tag", "-a", "v1", "-m", "version"]);
+    repo.git(&["checkout", "--detach"]);
+    assert!(repo.status().branch.is_none());
+    let targets = git::targets(None, repo.path()).unwrap();
+    assert_eq!(targets.worktrees.len(), 1);
+    assert!(targets.worktrees[0].branch.is_none());
+    let status = git::compare(None, repo.path(), "refs/tags/v1").unwrap();
+    assert!(status.entries.is_empty());
+    assert!(status.branch.is_none());
+    for name in [
+        "--help",
+        "HEAD",
+        "refs/heads/main~0",
+        "refs/heads/main:foo",
+        "refs/heads/missing",
+    ] {
+        assert!(git::compare(None, repo.path(), name).is_err(), "{name}");
+    }
+    let range = status.comparison.unwrap();
+    for head in ["--stat", "HEAD", "a0b1c2", "refs/heads/main"] {
+        let result = git::diff(
+            None,
+            &GitDiffRequest {
+                root: repo.path().into(),
+                path: "test".into(),
+                original_path: None,
+                scope: GitScope::Branch {
+                    base: range.base.clone(),
+                    head: head.into(),
+                },
+                unborn: false,
+                untracked: false,
+            },
+        );
+        assert!(result.unwrap_err().contains("full Git object IDs"));
+    }
 }

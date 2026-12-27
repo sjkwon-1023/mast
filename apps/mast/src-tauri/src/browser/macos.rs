@@ -580,6 +580,7 @@ fn key_name(event: &NSEvent) -> String {
 
 fn named_key(code: u16) -> Option<&'static str> {
     Some(match code {
+        36 => "Enter",
         48 => "Tab",
         123 => "ArrowLeft",
         124 => "ArrowRight",
@@ -609,6 +610,7 @@ fn ansi_key(code: u16) -> Option<&'static str> {
         30 => "]",
         32 => "u",
         33 => "[",
+        34 => "i",
         37 => "l",
         44 => "/",
         45 => "n",
@@ -617,16 +619,15 @@ fn ansi_key(code: u16) -> Option<&'static str> {
     })
 }
 
-/// 반복 keydown 을 페이지로 넘기지 않고 소비만 하는 단축키 — 메모장 토글(`⌘⇧M`), 대기 탭 이동(`⌘⇧U`),
-/// 안내 창(`⌘/`). `shared/keys.ts` 의 같은 조합과 맞춘다.
+/// 프런트의 REPEAT_CONSUMED 와 맞춘다.
 fn is_repeat_consumed_key(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) -> bool {
-    let toggle = shift && (key.eq_ignore_ascii_case("m") || key.eq_ignore_ascii_case("u"));
+    let toggle = shift && ["m", "u", "i", "l", "Enter"].iter().any(|k| key.eq_ignore_ascii_case(k));
     let help = !shift && key == "/";
     cmd && !ctrl && !alt && (toggle || help)
 }
 
 /// `shared/keys.ts::macKeyAction` 이 가로채는 조합 중 페이지 밖을 다루는 것 — pane 안 탭
-/// 순환, pane 이동, 워크스페이스 전환, 분할, 대기 탭 이동(`⌘⇧U`), 안내 창(`⌘/`)과 `MAC_KEYS` 표.
+/// 순환, pane 이동, 워크스페이스 전환, 분할, 대기 탭·직전 탭 이동, 대기 목록·패널 최대화·안내 창과 `MAC_KEYS` 표.
 /// 확대(Cmd+=/-/0)와 찾기(`⌘F`, 활성 터미널 대상)는 페이지에 남긴다. 표를 바꾸면 여기도 함께 바꾼다.
 fn is_mast_shortcut(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) -> bool {
     if ctrl && !cmd && !alt {
@@ -638,11 +639,14 @@ fn is_mast_shortcut(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) ->
     if alt {
         return !shift && key.starts_with("Arrow");
     }
+    if is_repeat_consumed_key(key, cmd, ctrl, alt, shift) {
+        return true;
+    }
     let key = key.to_lowercase();
     if shift {
-        matches!(key.as_str(), "b" | "[" | "{" | "]" | "}" | "w" | "d" | "m" | "u")
+        matches!(key.as_str(), "b" | "[" | "{" | "]" | "}" | "w" | "d")
     } else {
-        matches!(key.as_str(), "w" | "t" | "n" | "d" | "/") || matches!(key.as_bytes(), [b'1'..=b'9'])
+        matches!(key.as_str(), "w" | "t" | "n" | "d") || matches!(key.as_bytes(), [b'1'..=b'9'])
     }
 }
 
@@ -662,6 +666,8 @@ mod tests {
         assert_eq!(ansi_key(17), Some("t"));
         assert_eq!(ansi_key(18), Some("1"));
         assert_eq!(ansi_key(33), Some("["));
+        assert_eq!(ansi_key(34), Some("i"));
+        assert_eq!(named_key(36), Some("Enter"));
         assert_eq!(ansi_key(37), Some("l"));
         assert_eq!(ansi_key(44), Some("/"));
         assert_eq!(ansi_key(46), Some("m"));
@@ -690,6 +696,11 @@ mod tests {
 
     #[test]
     fn only_mast_navigation_shortcuts_leave_the_page() {
+        for key in ["I", "L", "Enter"] {
+            assert!(is_mast_shortcut(key, true, false, false, true));
+            assert!(is_repeat_consumed_key(key, true, false, false, true));
+            assert!(!is_mast_shortcut(key, true, false, false, false));
+        }
         assert!(is_mast_shortcut("Tab", false, true, false, false));
         assert!(is_mast_shortcut("Tab", false, true, false, true));
         assert!(is_mast_shortcut("3", true, false, false, false));

@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { gitDiff, gitStatus } from "../../infrastructure/backend";
+import { gitDiff, gitStatus, gitTargets } from "../../infrastructure/backend";
 import {
   ChangesView,
   changeMatchesScope,
@@ -16,7 +16,7 @@ import { deferred } from "../../test-helpers";
 
 vi.mock("../../infrastructure/backend", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../infrastructure/backend")>();
-  return { ...actual, gitDiff: vi.fn(), gitStatus: vi.fn() };
+  return { ...actual, gitDiff: vi.fn(), gitStatus: vi.fn(), gitTargets: vi.fn() };
 });
 
 function change(
@@ -35,7 +35,7 @@ function change(
 }
 
 function status(entries: GitChange[], opts: Partial<GitStatus> = {}): GitStatus {
-  return { root: "/repo", unborn: false, entries, truncated: false, ...opts };
+  return { root: "/repo", branch: "main", unborn: false, entries, truncated: false, ...opts };
 }
 
 async function settle(): Promise<void> {
@@ -106,6 +106,47 @@ describe("Changes filters and identities", () => {
 });
 
 describe("ChangesView", () => {
+  it("선택 창에서만 기준을 조회하고 다른 워크트리의 고정된 커밋 쌍을 보여 준다", async () => {
+    const { root, view } = mount();
+    await settle();
+    expect(gitTargets).not.toHaveBeenCalled();
+    const ref = "refs/remotes/origin/main";
+    vi.mocked(gitTargets).mockResolvedValueOnce({
+      worktrees: [{ path: "/feature", branch: "refs/heads/feature" }],
+      refs: [ref, "refs/tags/v1"],
+      truncated: false,
+    });
+    button(root, ".changes-compare").click();
+    await settle();
+    expect(gitTargets).toHaveBeenCalledWith("Ubuntu-24.04", "/repo");
+    const dialog = root.querySelector("dialog")!;
+    dialog.querySelector<HTMLSelectElement>("[name=worktree]")!.value = "/feature";
+    dialog.querySelector<HTMLSelectElement>("[name=base]")!.value = ref;
+    const range = { base: "1".repeat(40), head: "2".repeat(40) };
+    vi.mocked(gitStatus).mockResolvedValueOnce(status([change("a", { indexStatus: "A" })], {
+      root: "/feature", branch: "feature", comparison: { ...range, additions: 5, deletions: 3 },
+    }));
+    button(root, "button[type=submit]").click();
+    await settle();
+    expect(gitStatus).toHaveBeenLastCalledWith("Ubuntu-24.04", "/feature", ref);
+    expect(root.querySelector(".changes-branch")!.textContent).toBe("origin/main → feature");
+    expect(root.querySelector(".changes-totals")!.textContent).toBe("+5 −3");
+    expect(root.querySelector<HTMLElement>(".changes-filters")!.hidden).toBe(true);
+    vi.mocked(gitDiff).mockResolvedValueOnce({ text: "@@ -1 +1 @@\n-before\n+after\n", truncated: false });
+    button(root, ".changes-file").click();
+    await settle();
+    expect(gitDiff).toHaveBeenCalledWith("Ubuntu-24.04", expect.objectContaining({
+      root: "/feature", scope: { branch: range },
+    }));
+    expect(root.querySelector(".diff-side-heading")!.textContent).toContain("Merge base 11111111");
+    view.update({ type: "changesViewer", path: "/repo" });
+    expect(gitStatus).toHaveBeenCalledTimes(2);
+    button(root, ".changes-local").click();
+    await settle();
+    expect(gitStatus).toHaveBeenLastCalledWith("Ubuntu-24.04", "/feature");
+    expect(root.querySelector<HTMLElement>(".changes-filters")!.hidden).toBe(false);
+  });
+
   it("shows a terminal state instead of loading forever when initial status fails", async () => {
     vi.mocked(gitStatus).mockRejectedValueOnce("git status timed out");
     const root = document.createElement("div");

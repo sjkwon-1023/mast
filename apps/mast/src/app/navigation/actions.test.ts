@@ -389,6 +389,42 @@ describe("navigation wiring", () => {
   });
 });
 
+describe("대기 목록, 최대화, 직전 탭", () => {
+  it.each([false, true])("반복, IME, 터미널 키와 팝업 뒤의 탭 닫기를 구별한다 (mac=%s)", (mac) => {
+    const host = {
+      ...context(fixture()), toggleInbox: vi.fn(), togglePaneMaximize: vi.fn(() => true),
+      lastUsedTab: vi.fn(() => 5), isInboxOpen: vi.fn(() => false),
+    };
+    const uninstall = installNavKeys(host, mac);
+    const press = (key: string, extra: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", {
+        key, cancelable: true, shiftKey: true, metaKey: mac, altKey: !mac, ...extra,
+      });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    try {
+      for (const key of ["I", mac ? "Enter" : "Z", "L"]) {
+        expect(press(key, { ctrlKey: true, altKey: false, metaKey: false })).toBe(false);
+        expect(press(key, { isComposing: true })).toBe(false);
+        expect(press(key, { repeat: true })).toBe(true);
+        expect(press(key)).toBe(true);
+      }
+      expect(host.toggleInbox).toHaveBeenCalledOnce();
+      expect(host.togglePaneMaximize).toHaveBeenCalledOnce();
+      expect(host.lastUsedTab).toHaveBeenCalledOnce();
+      expect(host.dispatchUI).toHaveBeenCalledWith({ type: "activateTab", tab: 5 });
+      host.isInboxOpen.mockReturnValue(true);
+      expect(press("w", { shiftKey: !mac })).toBe(true);
+      expect(host.dispatchUI).toHaveBeenCalledOnce();
+      expect(press("i")).toBe(true);
+      expect(host.toggleInbox).toHaveBeenCalledTimes(2);
+    } finally {
+      uninstall();
+    }
+  });
+});
+
 describe("대기 탭 이동 (Alt+Shift+U)", () => {
   it("다른 워크스페이스·다른 pane 의 대기 탭이면 탭 활성화·pane 포커스·전환을 이 순서로 보낸다", async () => {
     const snapshot = fixture();
