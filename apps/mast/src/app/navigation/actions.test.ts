@@ -38,6 +38,29 @@ function fixture(): StateSnapshot {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe("최근 닫은 탭 복구", () => {
+  it.each([false, true])("키 반복과 IME 조합은 복구하지 않는다 (mac=%s)", (mac) => {
+    const host = context(fixture());
+    const uninstall = installNavKeys(host, mac);
+    const key = mac ? { key: "T", metaKey: true } : { key: "R", altKey: true };
+    const send = (extra: KeyboardEventInit) => {
+      const ev = new KeyboardEvent("keydown", { cancelable: true, ...key, shiftKey: true, ...extra });
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    try {
+      expect(send({ isComposing: true })).toBe(false);
+      expect(send({ repeat: true })).toBe(true);
+      expect(send({ ctrlKey: true, altKey: false, metaKey: false, key: "R" })).toBe(false);
+      expect(host.dispatchUI).not.toHaveBeenCalled();
+      expect(send({})).toBe(true);
+      expect(host.dispatchUI).toHaveBeenCalledExactlyOnceWith({ type: "reopenClosedTab" });
+    } finally {
+      uninstall();
+    }
+  });
+});
+
 describe("navigation in PowerShell mode", () => {
   afterEach(() => applyWindowsShellSettings({ windowsShell: null }));
 

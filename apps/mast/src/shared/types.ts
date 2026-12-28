@@ -191,6 +191,7 @@ export type Command =
   | { type: "createTab"; pane: PaneId; tab: NewTab }
   | { type: "activateTab"; tab: TabId }
   | { type: "closeTab"; tab: TabId }
+  | { type: "reopenClosedTab" }
   /** 같은 워크스페이스의 pane 안 before 앞으로 옮긴다. before null 은 맨 뒤다. */
   | { type: "moveTab"; tab: TabId; pane: PaneId; before: TabId | null }
   /** folderBrowser 탭의 경로 변경 — 탐색도 dispatcher 를 경유한다.
@@ -247,6 +248,7 @@ export type CommandOutput =
     }
   /** session 은 terminal 탭이면 스폰된 PTY 세션 id, 뷰어 탭이면 null. */
   | { type: "tabCreated"; tab: TabId; session: SessionId | null }
+  | { type: "tabReopened"; tab: TabId; session: SessionId | null; resume: string | null }
   /** presentViewer 결과. active 는 새 탭이 자기 pane 의 활성 탭인지 — 활성 pane 에
    *  활성 탭이 있으면 뒤에 쌓기만 하므로 false 다. */
   | {
@@ -295,6 +297,7 @@ export interface LayoutTab {
 export type CommandError =
   | { type: "unknownTarget"; target: string }
   | { type: "lastPane" }
+  | { type: "noClosedTab" }
   | { type: "spawnFailed"; message: string }
   | { type: "invalidRatio"; ratio: number }
   /** 대상 탭의 종류가 이 명령을 받을 수 없다 — navigateFolder 는 folderBrowser

@@ -17,8 +17,8 @@ function buildScript(args: string[]) {
   }
 }
 
-export function releaseScript(tabs: number[]): string {
-  return buildScript(["release", ...tabs.map(String)]);
+export function releaseScript(tabs: number[], captureHint = false): string {
+  return buildScript([captureHint ? "release-with-hint" : "release", ...tabs.map(String)]);
 }
 
 let setup: { version: number; script: string } | undefined;

@@ -75,6 +75,7 @@ type DispatchFn = (cmd: Command) => Promise<CommandOutput | null>;
  *  FocusPane 은 cmd 에 pane 이 있어 activePane 스냅샷 도착을 기다릴 필요가 없다. */
 export type FocusRequest =
   | { kind: "tab"; tab: TabId }
+  | { kind: "reopen"; tab: TabId; resume: string | null }
   | { kind: "pane"; pane: PaneId }
   /** 렌더 시점의 활성 워크스페이스 activePane — CloseTab/ClosePane 처럼 "닫힌 뒤
    *  어디가 남는지"를 스냅샷이 알려줘야 하는 보상에 쓴다. */
@@ -411,6 +412,18 @@ export class WorkspaceView {
     }
     const view = this.focusTarget(pending.req);
     if (view !== null) {
+      const req = pending.req;
+      if (req.kind === "reopen") {
+        // 닫기 직후 늦게 도착한 힌트가 다른 패널의 포커스를 빼앗지 않게 한다.
+        this.pendingFocus = null;
+        if (this.focusTarget({ kind: "activePane" }) !== view) return;
+        const command = req.resume;
+        if (command && view instanceof TerminalView) {
+          void import("../terminal/resume-hint").then(({ showResumeHint }) => {
+            if (view.root.isConnected) showResumeHint(view, command);
+          }).catch((err: unknown) => this.showError?.(String(err)));
+        }
+      }
       view.focus();
       this.pendingFocus = null;
       return;

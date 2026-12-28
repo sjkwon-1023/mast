@@ -105,8 +105,12 @@ fn outputs_fixture_matches_serialization() {
             tab: TabId(26),
             session: None,
         },
+        CommandOutput::TabReopened {
+            tab: TabId(27),
+            session: Some(12),
+            resume: Some("codex resume abc".into()),
+        },
     ];
-    // 전 CommandError variant 1개씩 (8종).
     let errors = vec![
         CommandError::UnknownTarget {
             target: "pane 99".to_string(),
@@ -124,6 +128,7 @@ fn outputs_fixture_matches_serialization() {
         CommandError::InvalidName {
             message: "workspace name must not be empty or whitespace only".to_string(),
         },
+        CommandError::NoClosedTab,
     ];
 
     let expected = serde_json::json!({ "outputs": outputs, "errors": errors });
@@ -136,12 +141,13 @@ fn commands_fixture_round_trips() {
     let original: serde_json::Value = serde_json::from_str(&text).unwrap();
     let parsed: Vec<Command> = serde_json::from_str(&text).unwrap();
 
-    // 전 Command variant 1개씩(14종) + 뷰어 NewTab 4종을 실은 createTab 4개
+    // 각 Command + 뷰어 NewTab 4종을 실은 createTab 4개
     // (21단계 + 이미지 뷰어) + createWorkspace 의 tab 필드 누락 하위호환 형태 1개 +
     // moveWorkspace 의 before 두 형태 중 나머지 하나(null = 맨 뒤) + moveTab 의 두 형태 —
     // variant 추가 시 fixture 도 갱신할 것 (새 variant 는 뒤에 덧붙인다:
     // 앞에 끼우면 아래 인덱스 단언이 전부 밀린다).
-    assert_eq!(parsed.len(), 22);
+    assert_eq!(parsed.len(), 23);
+    assert_eq!(parsed[22], Command::ReopenClosedTab);
 
     // 뷰어 NewTab 잠금 (21단계): folderBrowser 의 path 는 nullable(= 워크스페이스
     // root_path 상속), textViewer·markdownViewer 는 필수다.

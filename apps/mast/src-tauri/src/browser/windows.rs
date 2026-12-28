@@ -392,6 +392,9 @@ fn key_name(key: u32) -> Option<String> {
 
 /// 토글과 탭 이동이 길게 누르는 동안 반복되지 않도록 프런트의 REPEAT_CONSUMED 와 맞춘다.
 fn is_repeat_consumed_key(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
+    if shift && alt && !ctrl && key.eq_ignore_ascii_case("r") {
+        return true;
+    }
     let notepad = ctrl != alt && key.eq_ignore_ascii_case("m");
     let alt_only = alt && !ctrl && ["u", "i", "z", "l", "/"].iter().any(|k| key.eq_ignore_ascii_case(k));
     shift && (notepad || alt_only)
@@ -403,6 +406,9 @@ fn is_repeat_consumed_key(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool
 /// `Ctrl`/`Alt`+숫자 워크스페이스 전환. 확대(`Ctrl+=/-/0`)와 찾기(`Alt+Shift+F`, 활성 터미널 대상)는 페이지에 남긴다.
 /// 표를 바꾸면 여기도 함께 바꾼다.
 fn is_mast_shortcut(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
+    if shift && alt && !ctrl && key == "r" {
+        return true;
+    }
     if ctrl && !alt && key == "Tab" {
         return true;
     }
@@ -423,6 +429,14 @@ fn is_mast_shortcut(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopen_is_alt_shift_r_once() {
+        assert!(is_mast_shortcut("r", false, true, true));
+        assert!(is_repeat_consumed_key("r", false, true, true));
+        assert!(!is_mast_shortcut("r", true, false, true));
+        assert!(!is_mast_shortcut("r", false, true, false));
+    }
 
     #[test]
     fn virtual_keys_map_to_keyboard_event_names() {
