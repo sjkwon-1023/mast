@@ -99,22 +99,8 @@ macro_rules! wintrace {
     }};
 }
 
-/// 부팅 1회 초기화.
-///
-/// 설정 파일을 못 읽거나 파싱이 깨지면 **끈 채로 진행한다** — 그 실패는 프론트가
-/// `get_ui_settings` 로 다시 만나 상태 라인에 사유를 띄우므로(그쪽이 loud-fail 계약의
-/// 담당자다) 여기서 부팅을 막을 이유가 없다. 반대로 **켜라고 했는데 파일을 못 여는**
-/// 것은 조용히 넘기지 않는다: 사용자가 로그를 기대하며 재현을 시도할 참이므로 그
-/// 기대가 어긋났다는 사실이 stderr 에라도 남아야 한다.
+/// 부팅 설정에서 로그를 켠 경우에만 호출한다.
 pub fn init(app: &AppHandle) {
-    let want = match crate::commands::read_ui_settings(app) {
-        Ok(settings) => settings.log.unwrap_or(false),
-        Err(_) => false,
-    };
-    if !want {
-        return;
-    }
-
     let path = match app.path().app_data_dir() {
         // state.json 옆 — 사용자가 상태 파일을 찾아가는 그 디렉터리다.
         Ok(dir) => dir.join("mast.log"),

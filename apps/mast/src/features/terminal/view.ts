@@ -1,4 +1,6 @@
 import { Terminal } from "@xterm/xterm";
+import { TerminalHistory, XTERM_SCROLLBAR } from "./history";
+import { onEraseScrollback } from "../../shared/history";
 import { FitAddon } from "@xterm/addon-fit";
 import { AttachGate } from "./attach-gate";
 import { AckBatcher } from "./ack-batcher";
@@ -14,6 +16,7 @@ import {
   openUrl,
   attachTerminal,
   resizeTerminal,
+  readHistoryPage,
   detachTerminal,
   ackOutput,
 } from "../../infrastructure/backend";
@@ -25,7 +28,7 @@ import {
 } from "./settings";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { IS_MAC } from "../../shared/platform";
-import { createFileLinkProvider } from "./file-links";
+import { bindHistoryLinks, createFileLinkProvider } from "./file-links";
 import {
   shouldOpenLink,
   isCopySelectionKey,
@@ -33,10 +36,8 @@ import {
   isImageOnlyPaste,
   copyTerminalSelection,
   clipboardHasImage,
-  macTerminalKeyAction,
   keepColumnSelectCursorOffKeys,
 } from "./interaction";
-import type { MacTerminalKey } from "./interaction";
 import { Channel } from "@tauri-apps/api/core";
 import type { OutputChunk } from "../../infrastructure/backend";
 import { parseAttachBody, parseFrame } from "./frame";
@@ -45,16 +46,13 @@ import { WindowsImeInput } from "./windows-ime-input";
 import type { GateResult } from "./attach-gate";
 import { installImeCommitDiagnostics, log } from "../../infrastructure/logging";
 import type { ImeCommitDiagnostics } from "../../infrastructure/logging";
-import type { SettlePoll } from "./scroll";
+import type { ScrollPosition, SettlePoll } from "./scroll";
 // 타입만 가져온다 — 찾기 모듈과 검색 애드온은 첫 열기 때 openSearch 가 동적으로 읽는다.
 import type { TerminalSearchBar } from "./search";
 import "@xterm/xterm/css/xterm.css";
 
 // 막대의 트랙·슬라이더는 pointerdown 을 preventDefault 하므로 호환 mousedown 이 오지 않는다.
 const RESTORE_CANCEL_EVENTS = ["keydown", "wheel", "pointerdown"] as const;
-
-// xterm 6 의 스크롤바는 .xterm-viewport 밖의 SmoothScrollableElement 막대다.
-const XTERM_SCROLLBAR = ".xterm-scrollable-element > .scrollbar";
 
 // 찾기 줄은 터미널 루트 안에 붙지만 그 입력은 터미널 조작이 아니다 (search.ts).
 const TERM_SEARCH = ".term-search";
@@ -64,6 +62,7 @@ export class TerminalView {
   readonly root: HTMLDivElement;
   private readonly term: Terminal;
   private readonly fitAddon: FitAddon;
+  private readonly history: TerminalHistory;
   private readonly gate = new AttachGate();
   private readonly batcher: AckBatcher;
   private onDataSub: IDisposable | null = null;
@@ -86,6 +85,7 @@ export class TerminalView {
   private writeQueue: Promise<void> = Promise.resolve();
 
   private restoreOffset: number | null = null;
+  private restoreRow: number | null = null;
 
   private settle = new OutputSettle();
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -109,15 +109,10 @@ export class TerminalView {
 
   constructor(
     parent: HTMLElement,
-
     readonly session: SessionId,
-
     private readonly onTraceReplayDone?: (bytes: number) => void,
-
-    restoreScrollOffset?: number,
-
-    private readonly onFileOpenError: (message: string) => void = (message) =>
-      console.error("open file failed", message),
+    restoreScrollOffset?: ScrollPosition,
+    showError: (message: string) => void = console.error,
   ) {
     this.root = document.createElement("div");
     this.root.className = "term-host";
@@ -132,23 +127,31 @@ export class TerminalView {
       ...terminalViewOptions(),
       linkHandler: { activate: activateLink },
     });
+    const files = createFileLinkProvider(this.term, session, showError);
+    this.history = new TerminalHistory(
+      this.term, this.root, at => readHistoryPage({ session }, at), showError,
+      view => bindHistoryLinks(view, activateLink, files.activate),
+    );
     this.fitAddon = new FitAddon();
     this.term.loadAddon(this.fitAddon);
 
     this.term.loadAddon(new WebLinksAddon(activateLink));
-    // 파일 경로는 HTTP·OSC 8 과 별도 제공자가 맡는다 — 두 링크 경로의 판정은 그대로 둔다.
-    this.term.registerLinkProvider(createFileLinkProvider(this.term, session, this.onFileOpenError));
+    this.term.registerLinkProvider(files);
 
     // 내장 ED 3 처리 전의 위치를 읽고, false를 반환해 실제 화면 삭제는 xterm에 맡긴다.
-    this.term.parser.registerCsiHandler({ final: "J" }, (params) => {
-      if (params[0] === 3) this.onScrollbackWipe();
-      return false;
+    onEraseScrollback(this.term.parser, () => {
+      if (this.term.buffer.active.type !== "normal") return;
+      this.onScrollbackWipe();
+      this.history.close();
     });
 
     // ED 3 은 xterm 내부 onScroll 만 내고 공개 onScroll 로 넘어오지 않아 파싱 완료 시점에 맞춘다.
     // clear() 같은 write 밖의 변경은 onScroll 이, resize 의 reflow 는 onResize 가 맡는다.
     this.term.onWriteParsed(() => this.syncScrollbackMarker());
-    this.term.onScroll(() => this.syncScrollbackMarker());
+    this.term.onScroll(() => {
+      this.history.onScroll();
+      this.syncScrollbackMarker();
+    });
 
     this.batcher = new AckBatcher((n) => {
       this.sendAck(n);
@@ -156,12 +159,14 @@ export class TerminalView {
 
     registerTerminalFontTarget(this);
 
-    if (restoreScrollOffset !== undefined) this.beginScrollRestore(restoreScrollOffset);
+    if (typeof restoreScrollOffset === "number") this.beginScrollRestore(restoreScrollOffset);
+    else this.restoreRow = restoreScrollOffset?.row ?? null;
   }
 
   setFontSize(size: number): void {
     if (this.disposed) return;
     this.term.options.fontSize = size;
+    this.history.font();
     this.scheduleFit();
   }
 
@@ -170,6 +175,7 @@ export class TerminalView {
     this.visible = v;
     // 숨겨지는 탭의 조합 중 글자는 blur 를 기다리지 않고 확정한다.
     if (!v) {
+      this.history.hide();
       this.ime?.flush();
       // 숨김 뒤에는 확정 묶음을 이어 볼 수 없다 — 남은 관찰을 중단으로 정산한다.
       this.imeDiag?.interrupt();
@@ -177,7 +183,10 @@ export class TerminalView {
       this.search?.close(false);
     }
     this.root.style.display = v ? "" : "none";
-    if (v) this.scheduleFit();
+    if (v) {
+      this.scheduleFit();
+      this.history.show();
+    }
   }
 
   /** xterm 의 현재 칸 수. fit 이 끝난 뒤의 값이라 pane 크기 보고가 이것을 그대로 보낸다. */
@@ -238,7 +247,7 @@ export class TerminalView {
       this.search = openTerminalSearch(this.term, this.root, (restoreFocus) => {
         this.search = null;
         if (restoreFocus) this.term.focus();
-      });
+      }, this.history);
     } catch (err) {
       // 실패를 기억하지 않는다 — 다음 Alt+Shift+F 가 다시 읽는다.
       console.error("terminal search failed", err);
@@ -256,11 +265,14 @@ export class TerminalView {
     // 조합 중 글자가 붙여넣은 텍스트보다 먼저 가야 한다. xterm 의 paste 는 입력창도 비운다.
     this.ime?.flush();
     this.imeDiag?.notePaste();
+    this.history.close();
     this.term.paste(text);
   }
 
-  rememberedScrollOffset(): number | null {
+  rememberedScrollOffset(): ScrollPosition | null {
     if (this.disposed) return null;
+    const row = this.restoreRow ?? this.history.row;
+    if (row !== null) return { row };
     if (!this.opened) return this.restoreOffset;
     const buffer = this.term.buffer.active;
     return scrollOffsetToRemember(
@@ -303,25 +315,26 @@ export class TerminalView {
 
     const body = await attachTerminal(this.session, channel);
     if (this.disposed) return;
-    const { endOffset, firstAttach, replay } = parseAttachBody(body);
+    const { endOffset, historyEnd, firstAttach, replay } = parseAttachBody(body);
+    this.history.truncated = endOffset > replay.byteLength;
 
     // 최초 attach의 질의는 라이브다. CPR을 막으면 conhost가 입력을 기다리며 멈춘다.
     if (firstAttach) this.replayDone = true;
-    const traceDone = this.onTraceReplayDone;
-    if (replay.byteLength > 0) {
-      const bytes = replay.byteLength;
-      this.term.write(replay, () => {
-        this.replayDone = true;
-
-        this.applyScrollRestore();
-
-        if (traceDone !== undefined) requestAnimationFrame(() => traceDone(bytes));
-      });
-    } else {
+    const bytes = replay.byteLength;
+    const replayed = () => {
+      if (this.disposed) return;
       this.replayDone = true;
-
-      if (traceDone !== undefined) requestAnimationFrame(() => traceDone(0));
-    }
+      this.history.output(historyEnd);
+      if (this.restoreRow !== null && this.term.buffer.active.type === "normal") {
+        this.history.hide(this.restoreRow);
+        if (this.visible) this.history.show();
+      }
+      this.restoreRow = null;
+      this.applyScrollRestore();
+      if (this.onTraceReplayDone) requestAnimationFrame(() => this.onTraceReplayDone?.(bytes));
+    };
+    if (bytes) this.term.write(replay, replayed);
+    else replayed();
 
     // replay는 ack 대상이 아니다. 채널 출력은 dedup으로 버린 바이트까지 전부 ack한다.
     this.applyGateResult(this.gate.onSnapshot(endOffset));
@@ -352,6 +365,8 @@ export class TerminalView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.search?.close(false);
+    this.history.close();
     unregisterTerminalFontTarget(this);
     // 남은 조합은 onData 구독을 끊기 전에 확정해야 PTY 에 닿는다.
     this.ime?.dispose();
@@ -384,12 +399,16 @@ export class TerminalView {
   }
 
   private applyGateResult(result: GateResult): void {
-    for (const bytes of result.deliver) {
+    for (const { bytes, historyEnd } of result.deliver) {
       if (bytes.byteLength === 0) continue;
 
       // 파싱 완료 시점에 ack와 복원 판정을 갱신한다.
+      const restore = this.restoreOffset === null && this.history.rememberReading();
       this.term.write(bytes, () => {
         this.batcher.add(bytes.byteLength);
+        if (this.disposed) return;
+        this.history.output(historyEnd);
+        if (restore) restore(this.visible);
 
         if (this.releaseLatchOnNextChunk && this.term.buffer.active.baseY > 0) {
           this.releaseScrollLatchNow();
@@ -412,6 +431,11 @@ export class TerminalView {
   }
 
   private installCopyPasteKeys(): void {
+    // 한글 조합은 IME 어댑터가 keydown을 소비한다. 단말 질의에 대한 자동 응답은 스크롤하지 않는다.
+    const resume = () => { if (this.history.active) this.history.live(); };
+    for (const type of ["compositionstart", "beforeinput", "paste"])
+      this.term.element?.addEventListener(type, resume, true);
+
     // macOS 는 네이티브 붙여넣기(paste 이벤트)를 xterm 이 처리한다(isPasteKey 참조). 이미지만
     // 있는 붙여넣기만 xterm 보다 먼저(capture) 가로채 Ctrl+V 로 바꾼다. 이 리스너가 IME
     // 어댑터의 paste 리스너보다 먼저 등록돼 먼저 돌므로, 남은 한글 조합을 여기서 먼저 확정해야
@@ -432,20 +456,15 @@ export class TerminalView {
     this.term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== "keydown" || ev.isComposing) return true;
 
+      if (this.history.handleKey(ev)) {
+        ev.preventDefault();
+        return false;
+      }
+
       // Shift+Enter는 Claude Code의 줄바꿈 시퀀스 ESC CR로 보낸다.
       if (ev.key === "Enter" && ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
         ev.preventDefault();
         this.enqueueWrite("\x1b\r");
-        return false;
-      }
-      // macOS 의 ⌘ 줄 편집·⌘K·Fn 스크롤 (interaction.ts::macTerminalKeyAction). Windows 는 null.
-      const macKey = macTerminalKeyAction(ev, {
-        normalBuffer: this.term.buffer.active.type === "normal",
-        mouseTracking: this.term.modes.mouseTrackingMode !== "none",
-      });
-      if (macKey !== null) {
-        ev.preventDefault();
-        this.runMacTerminalKey(macKey);
         return false;
       }
       if (isCopySelectionKey(ev, this.term.hasSelection())) {
@@ -460,24 +479,6 @@ export class TerminalView {
       }
       return true;
     });
-  }
-
-  private runMacTerminalKey(key: MacTerminalKey): void {
-    switch (key.type) {
-      case "send":
-        // 사용자 입력 경로(onData)를 그대로 태워 replay 게이트와 입력 시 하단 스크롤을 받는다.
-        this.term.input(key.data, true);
-        return;
-      case "clear":
-        this.term.clear();
-        return;
-      case "scroll":
-        if (key.to === "pageUp") this.term.scrollPages(-1);
-        else if (key.to === "pageDown") this.term.scrollPages(1);
-        else if (key.to === "top") this.term.scrollToTop();
-        else this.term.scrollToBottom();
-        return;
-    }
   }
 
   // preventDefault 후 이 경로로만 붙여넣어 네이티브 paste와 중복되지 않게 한다.
@@ -544,7 +545,7 @@ export class TerminalView {
         );
         return;
       case "restore":
-        this.applyScrollRestore();
+        this.applyScrollRestore(true);
         this.endScrollRestore(this.latchedByRestore ? "kept" : "bottom");
         return;
       case "abandon":
@@ -561,7 +562,7 @@ export class TerminalView {
     this.scheduleSettleCheck(this.settle.poll(now));
   }
 
-  private applyScrollRestore(): void {
+  private applyScrollRestore(settled = false): void {
     if (this.restoreOffset === null) return;
     // ED 3 이전 하단도 복원 대상이다. 재인쇄 중 남은 xterm 뷰포트 래치를 해제한다.
     if (this.restoreOffset === 0) {
@@ -571,6 +572,8 @@ export class TerminalView {
     const baseY = this.term.buffer.active.baseY;
     const line = restoreTargetLine(baseY, this.restoreOffset);
     if (line === null) {
+      if (settled && !this.history.fits && this.term.buffer.active.type === "normal")
+        void this.history.go(-this.restoreOffset);
       this.releaseScrollLatch();
       return;
     }
@@ -648,6 +651,8 @@ export class TerminalView {
   private syncScrollbackMarker(): void {
     const buffer = this.term.buffer.active;
     const hasScrollback = buffer.type === "normal" && buffer.baseY > 0;
+    if (this.history.active && (buffer.type !== "normal" || this.term.modes.mouseTrackingMode !== "none"))
+      this.history.close();
     if (hasScrollback === this.hasScrollback) return;
     this.hasScrollback = hasScrollback;
     if (hasScrollback) this.root.dataset.scrollback = "";

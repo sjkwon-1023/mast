@@ -182,8 +182,11 @@ mod implementation {
             }
 
             let mut progress = false;
-            if stdout.active() {
-                match stdout.drain(limits.stdout_bytes) {
+            for (name, result) in [
+                ("stdout", stdout.drain(limits.stdout_bytes)),
+                ("stderr", stderr.drain(limits.stderr_bytes)),
+            ] {
+                match result {
                     Ok(DrainOutcome::Progress) => progress = true,
                     Ok(DrainOutcome::Overflow) => {
                         progress = true;
@@ -198,28 +201,7 @@ mod implementation {
                             &mut child,
                             child_pid,
                             Some(&mut status),
-                            format!("cannot read capture stdout: {error}"),
-                        ));
-                    }
-                }
-            }
-            if stderr.active() {
-                match stderr.drain(limits.stderr_bytes) {
-                    Ok(DrainOutcome::Progress) => progress = true,
-                    Ok(DrainOutcome::Overflow) => {
-                        progress = true;
-                        if !stopped {
-                            stop_process(&mut child, child_pid, &mut status)?;
-                            stopped = true;
-                        }
-                    }
-                    Ok(DrainOutcome::NoData | DrainOutcome::Eof) => {}
-                    Err(error) => {
-                        return Err(cleanup_error(
-                            &mut child,
-                            child_pid,
-                            Some(&mut status),
-                            format!("cannot read capture stderr: {error}"),
+                            format!("cannot read capture {name}: {error}"),
                         ));
                     }
                 }

@@ -33,7 +33,7 @@ const PROMPT: &[u8] = b"$ ";
 struct DropSink;
 
 impl SessionSink for DropSink {
-    fn on_output(&self, _offset: u64, _bytes: &[u8]) -> Delivery {
+    fn on_output(&self, _offset: u64, _history_end: u64, _bytes: &[u8]) -> Delivery {
         Delivery::Dropped
     }
     fn on_osc(&self, _event: &OscEvent) {}
@@ -305,6 +305,38 @@ fn wait_for(h: &Harness, needle: &[u8]) -> Reply {
 fn settled_screen(h: &Harness) -> Reply {
     thread::sleep(Duration::from_millis(400));
     screen(h, None)
+}
+
+#[test]
+fn history_requires_both_credentials_and_reads_only_the_requested_page() {
+    let h = harness();
+    let first = wait_for(&h, PROMPT);
+    let page = |token: &str, session: &str, at: i64| {
+        let req = format!("GET /api/tabs/{}/history?session={session}&at={at} HTTP/1.1\r\nHost: mast\r\nAuthorization: Bearer {token}\r\n\r\n", h.tab);
+        exchange(h.addr(), req.as_bytes())
+    };
+    let session = first.session();
+    assert_eq!(first.header("X-Mast-History-End"), "0");
+    assert_eq!(page("bad", &session, 0).status, 401);
+    assert_eq!(page(TOKEN, "0:0", 0).status, 409);
+    assert_eq!(page(TOKEN, &session, 0).body, b"null");
+    assert_eq!(input(&h, &session, b"seq 1 800\r").status, 200);
+    let printed = wait_for(&h, b"799\r\n800");
+    let raw = page(TOKEN, &session, 0);
+    assert_eq!(raw.status, 200);
+    let oldest: serde_json::Value = serde_json::from_slice(&raw.body).unwrap();
+    assert_eq!(oldest["start"], 0);
+    let data = oldest["data"].as_str().unwrap();
+    assert!(data.contains("\n1\r\n2\r"));
+    assert!(!data.contains("\n400\r"));
+    let newest: serde_json::Value =
+        serde_json::from_slice(&page(TOKEN, &session, -1).body).unwrap();
+    assert!(newest["start"].as_u64().unwrap() > 600);
+    assert_eq!(newest["total"], oldest["total"]);
+    assert_eq!(
+        printed.header("X-Mast-History-End"),
+        newest["total"].to_string()
+    );
 }
 
 #[test]
@@ -634,7 +666,7 @@ fn a_tokenless_poll_neither_renews_nor_releases_a_lapsed_lease() {
 #[test]
 fn resize_with_a_stale_session_token_is_409_and_does_not_touch_the_size() {
     let h = harness();
-    let token = wait_for(&h, PROMPT).session();
+    wait_for(&h, PROMPT);
     let stale = format!("1:{}", h.session + 1000);
     let reply = resize(&h, Some(&stale), "mode=mobile&cols=48&rows=18");
     assert_eq!(reply.status, 409);

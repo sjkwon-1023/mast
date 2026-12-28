@@ -281,10 +281,10 @@ describe("RemoteApp over an injected transport", () => {
     new RemoteApp({ root: appRoot, transport, fontPx }).start();
     await until(() => appRoot.querySelector(".tab-title") !== null, "the list");
 
-    const openTab = async (): Promise<HTMLPreElement> => {
+    const openTab = async (): Promise<HTMLElement> => {
       (appRoot.querySelector("button.tab") as HTMLButtonElement).click();
       await until(() => appRoot.querySelector("pre.screen-pre") !== null, "the tab screen");
-      return appRoot.querySelector("pre.screen-pre") as HTMLPreElement;
+      return appRoot.querySelector(".screen-area") as HTMLElement;
     };
 
     const first = await openTab();

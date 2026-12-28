@@ -14,9 +14,8 @@
 //! 서로 다른 DPI 모니터 사이에서 복원할 때도 현재 창의 `scale_factor` 에 휘둘리지 않게
 //! 파일에 단위를 함께 기록하고, 플랫폼이 기대하는 단위와 다르면 복원을 건너뛴다.
 
-use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -119,7 +118,7 @@ pub fn is_valid_size(width: u32, height: u32) -> bool {
 
 /// `path` 에서 창 기하를 읽고 버전·좌표 단위·크기 범위를 검증한다.
 pub fn load(path: &Path, expected_unit: CoordinateUnit) -> WindowLoadOutcome {
-    sweep_stale_tmp(path);
+    crate::persist::sweep_stale_tmp(path);
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return WindowLoadOutcome::Missing,
@@ -170,11 +169,6 @@ pub fn load(path: &Path, expected_unit: CoordinateUnit) -> WindowLoadOutcome {
 
 /// 창 기하를 `path` 에 원자적으로 저장한다 (같은 디렉터리 `.tmp-<pid>` + `sync_all` + `rename`).
 pub fn save_atomic(path: &Path, geometry: &WindowGeometry) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
     let persisted = PersistedWindowGeometry {
         version: WINDOW_STATE_VERSION,
         unit: geometry.unit,
@@ -184,36 +178,7 @@ pub fn save_atomic(path: &Path, geometry: &WindowGeometry) -> io::Result<()> {
         height: geometry.rect.height,
         maximized: geometry.maximized,
     };
-    let json = serde_json::to_vec_pretty(&persisted)?;
-    let mut tmp_name = path
-        .file_name()
-        .map(OsString::from)
-        .unwrap_or_else(|| OsString::from("window.json"));
-    tmp_name.push(format!(".tmp-{}", std::process::id()));
-    let tmp = path.with_file_name(tmp_name);
-    let mut file = fs::File::create(&tmp)?;
-    file.write_all(&json)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&tmp, path)?;
-    Ok(())
-}
-
-fn sweep_stale_tmp(path: &Path) {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
-    else {
-        return;
-    };
-    let prefix = format!("{name}.tmp-");
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let entry_name = entry.file_name();
-        if entry_name.to_str().is_some_and(|n| n.starts_with(&prefix)) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
+    crate::persist::save_json(path, &persisted)
 }
 
 /// 저장된 기하를 현재 모니터의 `work_area` 목록에 맞춰 복원 계획으로 변환한다.

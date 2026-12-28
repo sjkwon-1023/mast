@@ -1,6 +1,6 @@
 //! `SessionSink` 구현 — 세션 출력·이벤트를 프론트엔드로 나른다.
 //!
-//! - 터미널 출력: `tauri::ipc::Channel` 에 `[u64 LE offset][bytes]` 프레임을
+//! - 터미널 출력: `tauri::ipc::Channel` 에 `[u64 LE offset][u64 LE history_end][bytes]` 프레임을
 //!   `InvokeResponseBody::Raw` 로 전송한다 (JSON 직렬화 금지).
 //!   프론트는 offset 으로 replay 스냅샷과의 겹침을 dedup 한다.
 //! - exit: 마지막 화면을 기록 파일로 남기고, Dispatcher 에 `SessionExited` 를
@@ -103,15 +103,16 @@ impl TerminalSink {
 pub struct SinkHandle(pub Arc<TerminalSink>);
 
 impl SessionSink for SinkHandle {
-    fn on_output(&self, offset: u64, bytes: &[u8]) -> Delivery {
+    fn on_output(&self, offset: u64, history_end: u64, bytes: &[u8]) -> Delivery {
         let mut slot = self.0.channel.lock().unwrap();
         let Some(channel) = slot.as_ref() else {
             // 채널 미장착(attach 전·해제 후) — 리더가 flow 를 보상 롤백하는
             // detach 모드. 출력은 replay buffer 에만 쌓인다.
             return Delivery::Dropped;
         };
-        let mut frame = Vec::with_capacity(8 + bytes.len());
+        let mut frame = Vec::with_capacity(16 + bytes.len());
         frame.extend_from_slice(&offset.to_le_bytes());
+        frame.extend_from_slice(&history_end.to_le_bytes());
         frame.extend_from_slice(bytes);
         match channel.send(InvokeResponseBody::Raw(frame)) {
             Ok(()) => Delivery::Delivered,
@@ -216,11 +217,19 @@ impl SessionSink for SinkHandle {
         // 쓰거나 지우면 남의 화면을 덮는다 — 실패한 Restart 는 이전 기록을 보존한다는
         // 계약(ADR-0018 D4)이 거기서 깨진다. 늦은 세션의 레지스트리 자리는 스폰 쪽의
         // late cleanup 이 치운다.
+        let mut history = None;
         if adopted {
             match (self.0.tab, record) {
                 (Some(tab), Some(bytes)) if !bytes.is_empty() => {
                     if let Err(err) = state.records.write(tab, &bytes) {
                         winlog!("on_exit: cannot write the record of tab {}: {err}", tab.0);
+                    } else if let Some(session) = state.sessions.get(self.0.session) {
+                        match session.finish_history() {
+                            Ok(archive) => history = archive.map(|a| (tab, a)),
+                            Err(err) => {
+                                winlog!("on_exit: cannot finish history of tab {}: {err}", tab.0)
+                            }
+                        }
                     }
                 }
                 // 남길 화면이 없다(`take_record` 의 빈 바이트 계약) — 낡은 기록이 방금
@@ -259,6 +268,12 @@ impl SessionSink for SinkHandle {
         let exiting = ExitInFlight::enter(&state.exits_in_flight, self.0.session);
 
         let mut dispatcher = state.dispatcher.lock().unwrap();
+        // 파일을 쓰는 동안 닫힌 탭을 다시 등록하지 않는다.
+        if let Some((tab, archive)) = history {
+            if dispatcher.tab_of_session(self.0.session) == Some(tab) {
+                state.records.keep_history(tab, archive);
+            }
+        }
         dispatcher.apply_event(SessionEvent::SessionExited {
             session: self.0.session,
             code,
@@ -1041,6 +1056,7 @@ mod tests {
     fn visible_only(session: SessionId) -> impl Fn(SessionId) -> Option<Screen> {
         move |id| {
             (id == session).then(|| Screen {
+                history_end: 0,
                 end_offset: 0,
                 reset: false,
                 cols: 80,
@@ -1188,6 +1204,7 @@ mod tests {
         let request = json!({ "target": format!("#{}", fx.peer.0 .0), "lines": 1000 }).to_string();
         let reply = read(&fx, Ok(true), &payload_of(&request), |session| {
             (session == fx.peer.1).then(|| Screen {
+                history_end: 0,
                 end_offset: bytes.len() as u64,
                 reset: false,
                 cols: 1200,

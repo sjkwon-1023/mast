@@ -1,6 +1,6 @@
 // 워크스페이스를 떠난 터미널 탭의 스크롤 위치 기억 (ADR-0019 결정 3) — DOM·IPC
 // 무의존이라 vitest 가 정책을 잠근다. 소유자는 workspace-view 의 리컨실이고,
-// 값은 TerminalView 가 dispose 직전에 읽어 준 "하단으로부터의 줄 수"다.
+// 뷰가 해제되기 직전에 실시간 화면의 하단 거리나 파일에서 읽던 행 번호를 남긴다.
 //
 // 수명은 **페이지 세션**이다 (ADR-0019). 위치를 sessionStorage
 // 에도 남긴다: 리셋 supervisor 의 자동 리로드(hidden 600s·워크스페이스 전환의
@@ -13,6 +13,7 @@
 // 세션이 바뀐 탭에 옛 화면의 위치를 적용하면 무관한 셸의 스크롤이 되고, 저장소가
 // 앱 재시작을 넘겨 살아남는 플랫폼에서도 같은 오적용이 난다.
 
+import type { ScrollPosition } from "../terminal/scroll";
 import type { SessionId, TabId } from "../../shared/types";
 
 /** 저장 키 — 값은 아래 StoredFile JSON 하나다 (탭 수만큼 키를 만들지 않는다). */
@@ -27,7 +28,7 @@ export interface ScrollMemoryStorage {
 
 interface ScrollMemoryEntry {
   session: SessionId;
-  offset: number;
+  offset: ScrollPosition;
 }
 
 interface StoredFile {
@@ -51,14 +52,11 @@ function defaultStorage(): ScrollMemoryStorage | null {
 /** 저장 파일에서 꺼낸 값의 형태 검사 — 리로드를 넘어온 JSON 은 신뢰 경계 밖이다. */
 function isEntry(value: unknown): value is ScrollMemoryEntry {
   if (typeof value !== "object" || value === null) return false;
-  const entry = value as { session?: unknown; offset?: unknown };
-  return (
-    typeof entry.session === "number" &&
-    Number.isInteger(entry.session) &&
-    typeof entry.offset === "number" &&
-    Number.isInteger(entry.offset) &&
-    entry.offset > 0
-  );
+  const { session, offset } = value as ScrollMemoryEntry;
+  if (!Number.isSafeInteger(session)) return false;
+  return typeof offset === "number"
+    ? Number.isSafeInteger(offset) && offset > 0
+    : Number.isSafeInteger(offset?.row) && offset.row >= 0;
 }
 
 export class ScrollMemory {
@@ -72,7 +70,7 @@ export class ScrollMemory {
 
   /** 워크스페이스 이탈로 dispose 되는 탭의 위치를 남긴다. 닫힌 탭은 돌아올
    *  자리가 없으므로 호출자가 걸러서 부른다 (실존 판정은 스냅샷의 몫). */
-  remember(tab: TabId, session: SessionId, offset: number): void {
+  remember(tab: TabId, session: SessionId, offset: ScrollPosition): void {
     this.offsets.set(tab, { session, offset });
     this.writeThrough();
   }
@@ -80,7 +78,7 @@ export class ScrollMemory {
   /** 1회성 인출 — 꺼내는 즉시 지운다. 복원이 취소되거나 attach 가 실패해도 낡은
    *  위치가 다음 attach 에 다시 적용되지 않게 하는 것이 이 일회성의 이유다.
    *  세션이 다르면 돌려주지 않는다 (respawn·앱 재시작의 낡은 값). */
-  take(tab: TabId, session: SessionId): number | undefined {
+  take(tab: TabId, session: SessionId): ScrollPosition | undefined {
     const entry = this.offsets.get(tab);
     if (entry === undefined) return undefined;
     this.offsets.delete(tab);

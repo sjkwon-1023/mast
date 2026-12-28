@@ -85,6 +85,7 @@ pub(crate) fn state_bytes(dispatcher: &Mutex<Dispatcher>) -> Result<Vec<u8>, Han
 /// 폴링 응답의 의미 — HTTP 헤더와 WebTransport 프레임이 같은 값에서 갈라진다.
 pub(crate) struct ScreenData {
     pub(crate) end_offset: u64,
+    pub(crate) history_end: u64,
     pub(crate) reset: bool,
     pub(crate) cols: u16,
     pub(crate) rows: u16,
@@ -101,20 +102,22 @@ pub(crate) fn screen_data(
     dispatcher: &Mutex<Dispatcher>,
     sessions: &SessionManager,
     epoch: u64,
-    tab: u64,
-    since: Option<u64>,
-    session: Option<&str>,
+    request: ScreenRequest<'_>,
+    mobile: Option<(Duration, &LogFn)>,
 ) -> Result<ScreenData, HandlerError> {
-    let (id, pty) = live_session(dispatcher, sessions, tab)?;
+    let (id, pty) = live_session(dispatcher, sessions, request.tab)?;
     let token = session_token(epoch, id);
-    let since = match since {
-        Some(since) if session == Some(token.as_str()) => Some(since),
-        _ => None,
-    };
-
+    let since = request
+        .since
+        .filter(|_| request.session == Some(token.as_str()));
+    // 이전 셸을 보는 폴이나 최초 요청은 모바일 크기 소유권을 연장하지 않는다.
+    if let (Some(_), Some((lease, log))) = (since, mobile) {
+        renew_lease(&pty, lease, log);
+    }
     let screen = pty.screen_since(since);
     Ok(ScreenData {
         end_offset: screen.end_offset,
+        history_end: screen.history_end,
         reset: screen.reset,
         cols: screen.cols,
         rows: screen.rows,
@@ -160,28 +163,10 @@ pub(crate) fn http_screen(
     lease: Duration,
     log: &LogFn,
 ) -> Response {
-    let ScreenRequest {
-        tab,
-        since,
-        session,
-    } = request;
-    let (id, pty) = match live_session(dispatcher, sessions, tab) {
-        Ok(found) => found,
+    let screen = match screen_data(dispatcher, sessions, epoch, request, Some((lease, log))) {
+        Ok(screen) => screen,
         Err(error) => return http_error(error),
     };
-    let token = session_token(epoch, id);
-    let since = match since {
-        Some(since) if session == Some(token.as_str()) => {
-            renew_lease(&pty, lease, log);
-            Some(since)
-        }
-        // 토큰 없는 폴(첫 요청·↻)과 다른 세션의 토큰을 든 폴은 하트비트가 아니다 —
-        // 이 탭의 지금 세션을 보고 있다는 근거가 없어 소유권을 연장하지 않는다.
-        // (offset 도 예전처럼 reset 으로 되돌린다: 어느 세션의 좌표인지 모른다.)
-        _ => None,
-    };
-
-    let screen = pty.screen_since(since);
     Response::ok("application/octet-stream", screen.bytes)
         .with_header("X-Mast-End-Offset", screen.end_offset.to_string())
         .with_header(
@@ -191,7 +176,8 @@ pub(crate) fn http_screen(
         .with_header("X-Mast-Cols", screen.cols.to_string())
         .with_header("X-Mast-Rows", screen.rows.to_string())
         .with_header("X-Mast-Size-Owner", screen.size_owner.as_str().to_string())
-        .with_header("X-Mast-Session", token)
+        .with_header("X-Mast-Session", screen.session)
+        .with_header("X-Mast-History-End", screen.history_end.to_string())
 }
 
 /// 만료된 모바일 리스는 복원한다. 리스 연장 실패는 폴을 실패로 만들지 않는다 —
@@ -241,10 +227,7 @@ const MAX_MOBILE_COLS: u16 = 400;
 const MIN_MOBILE_ROWS: u16 = 5;
 const MAX_MOBILE_ROWS: u16 = 150;
 
-/// `POST /api/tabs/{id}/input` 의 대상 세션을 찾는다 — **본문을 읽기 전에** 부른다.
-///
-/// 세션 토큰이 없는 것과 다른 세션의 것은 같은 결론이다: 폰이 보고 있던 셸이 지금 이
-/// 탭의 셸이라는 근거가 없으므로 쓰지 않는다.
+/// 입력과 기록 요청은 클라이언트가 보고 있던 세션에만 적용한다.
 pub(crate) fn resolve_session(
     dispatcher: &Mutex<Dispatcher>,
     sessions: &SessionManager,
@@ -286,7 +269,7 @@ pub(crate) fn static_asset(assets: &AssetFn, key: &str) -> Response {
 }
 
 /// 의미 실패를 HTTP 응답으로 옮기는 유일한 자리.
-fn http_error(error: HandlerError) -> Response {
+pub(crate) fn http_error(error: HandlerError) -> Response {
     Response::error(error.status(), error.reason(), error.message())
 }
 

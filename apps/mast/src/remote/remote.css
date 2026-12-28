@@ -2,12 +2,13 @@
    다른 빌드이고, 여기서 중요한 것은 손가락으로 누를 수 있는 크기다. */
 
 :root {
-  --bg: #1e1e1e;
-  --bg-raised: #252526;
-  --fg: #d4d4d4;
-  --fg-muted: #8a8a8a;
-  --border: #3c3c3c;
-  --accent: #4ea1ff;
+  color-scheme: dark;
+  --bg: #161617;
+  --bg-raised: #1c1c1e;
+  --fg: #e1e1e4;
+  --fg-muted: #a0a0ab;
+  --border: #303034;
+  --accent: #96bdf2;
   --danger: #e06c75;
   /* 데스크톱 styles.css 의 --warn 과 같은 값 — 응답 대기 표시는 두 표면이 같은 색. */
   --warn: #d7a55b;
@@ -57,11 +58,10 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
   background: var(--bg-raised);
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  font: 12px ui-monospace, Consolas, monospace;
 }
 
-/* flex 자식은 min-height: 0 이 없으면 내용 높이 아래로 줄지 않는다 — 그러면
+/* flex 자식은 min-height: 0 이 없으면 내용 높이 아래로 줄지 않는다 —
    .destination 이 붙었을 때 화면 아래(입력칸)가 뷰포트 밖으로 밀린다. */
 #app > .screen {
   flex: 1 1 auto;
@@ -76,38 +76,53 @@ body {
 
 .bar {
   display: flex;
-  flex: 0 0 auto;
-  gap: 8px;
   align-items: center;
-  padding: 8px 10px;
+  flex: none;
+  min-height: 48px;
+  padding: 0 6px;
   background: var(--bg-raised);
   border-bottom: 1px solid var(--border);
 }
 
-.bar-title {
+.bar-title,
+.ws-name,
+.ws-message,
+.tab-title {
+  min-width: 0;
   overflow: hidden;
-  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* 헤더 버튼(Back·↻·A−·A+) 공통 크기·테두리·여백. */
-.bar-btn {
-  flex: 0 0 auto;
-  min-width: var(--touch);
-  min-height: var(--touch);
-  padding: 0 10px;
-  color: var(--fg);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-size: 15px;
+.bar-title {
+  flex: 1;
+  padding-inline: 10px;
+  font-weight: 600;
 }
 
-.bar-title {
-  flex: 1 1 auto;
-  min-width: 0;
+button {
+  min-height: var(--touch);
+  min-width: var(--touch);
+  font: inherit;
+  color: inherit;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
 }
+
+button:enabled:active { background: #ffffff14; }
+button:disabled { opacity: 0.4; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.bar-btn {
+  flex: none;
+  font-size: 14px;
+  color: var(--fg-muted);
+}
+
+.bar-back, .bar-refresh { font-size: 21px; }
 
 .notice {
   flex: 0 0 auto;
@@ -156,105 +171,58 @@ body {
 }
 
 .list {
-  flex: 1 1 auto;
-  padding: 10px;
+  flex: 1;
   overflow-y: auto;
+  padding: 0 16px calc(12px + env(safe-area-inset-bottom));
 }
 
 .ws {
-  margin-bottom: 14px;
-  padding: 10px;
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  max-width: 54rem;
+  margin: auto;
+  padding: 18px 0 8px;
 }
 
-.ws-head {
+.ws + .ws, .pane + .pane { border-top: 1px solid var(--border); }
+
+.ws-head, .tab {
   display: flex;
-  gap: 8px;
-  align-items: baseline;
+  gap: 10px;
+  align-items: center;
   justify-content: space-between;
 }
 
-.ws-name {
-  overflow: hidden;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.ws-name { font-weight: 600; }
 
-.badge {
-  flex: 0 0 auto;
-  padding: 2px 8px;
+.badge, .tab-detail, .tab-static, .ws-message {
   color: var(--fg-muted);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  font-size: 12px;
 }
 
-.badge-needsInput {
-  color: var(--accent);
-  border-color: var(--accent);
+.badge, .tab-detail {
+  flex: none;
+  font-size: 12px;
 }
 
 .ws-message {
-  margin-top: 4px;
-  overflow: hidden;
-  color: var(--fg-muted);
+  margin: 4px 0 8px;
   font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pane {
-  margin-top: 8px;
-  padding-left: 6px;
-  border-left: 2px solid var(--border);
 }
 
 .tab {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  justify-content: space-between;
   width: 100%;
-  min-height: var(--touch);
-  margin-top: 4px;
-  padding: 0 10px;
-  color: var(--fg);
+  min-height: 48px;
+  padding: 0;
   text-align: left;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font: inherit;
 }
 
-.tab-static {
+.tab[data-id]::before {
+  content: "#" attr(data-id);
+  font: 12px ui-monospace, Consolas, monospace;
   color: var(--fg-muted);
 }
 
-.tab-title {
-  /* 점이 앞에 붙어도 제목이 왼쪽에 남게 한다 — 공간을 전부 margin 이 흡수하므로
-     점 없는 행(제목 + 상세)의 배치는 그대로다. */
-  margin-right: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 응답 대기 탭 표시 — 워크스페이스 뱃지("needs input")가 **어느 워크스페이스**인지를
-   말하고, 이 점이 **어느 탭**인지를 가리킨다. */
-.tab-needs-input {
-  flex: 0 0 auto;
-  color: var(--warn);
-  font-size: 12px;
-}
-
-.tab-detail {
-  flex: 0 0 auto;
-  color: var(--fg-muted);
-  font-size: 12px;
-}
+.tab-title { margin-right: auto; }
+.tab-needs-input { font-size: 9px; }
+.tab-needs-input, .badge-needsInput { color: var(--warn); }
 
 .empty,
 .hint {
@@ -270,6 +238,8 @@ body {
 /* 스크롤 키를 띄우려고 한 겹 감싼 것이다 — absolute 자식을 스크롤 컨테이너 안에
    두면 내용과 함께 밀려 올라간다. */
 .screen-area {
+  word-break: keep-all;
+  --history-font: 1em/1.4 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
   position: relative;
   display: flex;
   flex: 1 1 auto;
@@ -282,24 +252,22 @@ body {
 .screen-text {
   flex: 1 1 auto;
   min-height: 0;
-  padding: 6px 8px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  background: #000;
+  padding: 8px 12px;
+  overflow: hidden auto;
+  overflow-anchor: none;
   -webkit-overflow-scrolling: touch;
 }
 
 .screen-pre {
   margin: 0;
-  color: #d4d4d4;
-  font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
-  line-height: 1.3;
+  font: var(--history-font);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .scroll-keys {
   position: absolute;
+  z-index: 2;
   right: 8px;
   bottom: 12px;
   display: flex;
@@ -313,106 +281,60 @@ body {
 }
 
 .scroll-key {
-  width: var(--touch);
-  height: var(--touch);
-  color: var(--fg);
-  background: rgba(37, 37, 38, 0.85);
+  background: #29292cef;
   border: 1px solid var(--border);
-  border-radius: 22px;
-  font-size: 16px;
+  border-radius: 50%;
+  color: var(--fg-muted);
+  font-size: 12px;
 }
 
-/* composer 와 키 바를 하나의 dock 으로 묶는다 — 배경·위쪽 경계·홈 인디케이터
-   여백을 각자 지면 사이에 이음매가 생긴다. */
 .dock {
   display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 8px calc(10px + env(safe-area-inset-bottom));
+  flex-wrap: wrap;
+  flex: none;
+  padding: 6px 8px env(safe-area-inset-bottom);
   background: var(--bg-raised);
   border-top: 1px solid var(--border);
 }
 
 .composer {
   display: flex;
-  gap: 8px;
-}
-
-/* PTY 크기 모드 — dock 첫 줄. 누가 크기를 정하는지(폰/데스크톱)를 서버가 말한
-   값으로만 칠한다 (tab-view.ts 의 paintSizeMode). */
-.mode-row {
-  display: flex;
-  gap: 8px;
-}
-
-.mode-btn {
-  flex: 0 0 auto;
-  min-height: var(--touch);
-  padding: 0 14px;
-  color: var(--fg-muted);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  font-size: 14px;
-}
-
-.mode-btn[aria-pressed="true"] {
-  color: #fff;
-  background: var(--accent);
-  border-color: var(--accent);
+  flex: 0 0 100%;
+  gap: 4px;
+  align-items: end;
 }
 
 .composer-text {
-  flex: 1 1 auto;
+  flex: 1;
   min-width: 0;
-  padding: 8px;
-  color: var(--fg);
-  background: var(--bg-raised);
+  min-height: var(--touch);
+  max-height: min(28dvh, 9em);
+  field-sizing: content;
+  resize: none;
+  padding: 10px;
+  color: inherit;
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
+  /* iOS Safari가 입력 시 자동 확대하지 않도록 16px을 유지한다. */
   font-family: inherit;
-  /* 16px 미만이면 iOS Safari 가 포커스 시 화면을 확대한다. */
   font-size: 16px;
-  resize: none;
+  line-height: 1.35;
 }
 
+.composer-text:focus { outline: none; border-color: #656570; }
+
 .composer-send {
-  flex: 0 0 auto;
-  min-width: 72px;
-  min-height: var(--touch);
-  color: #fff;
-  background: var(--accent);
-  border: none;
-  border-radius: 6px;
-  font-size: 15px;
+  min-width: 60px;
+  color: var(--accent);
   font-weight: 600;
 }
 
-.keys {
-  display: flex;
-  gap: 8px;
-}
+.mode-row, .keys { display: flex; }
+.mode-btn { padding-inline: 4px; font-size: 12px; color: var(--fg-muted); }
+.mode-btn[aria-pressed="true"] { color: var(--accent); }
 
-.key {
-  flex: 1 1 0;
-  min-height: var(--touch);
-  color: var(--fg);
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-size: 15px;
-}
-
-.key-stop {
-  color: var(--danger);
-  border-color: var(--danger);
-}
-
-.key-arrow {
-  font-size: 18px;
-}
-
-button:disabled {
-  opacity: 0.4;
-}
+.keys { flex: 1 0 auto; }
+.key { flex: 1; padding: 0; font-size: 14px; }
+.key-stop { color: var(--danger); }
+.key-arrow { font-size: 18px; }

@@ -1,9 +1,6 @@
-// 터미널 찾기 줄 (Alt+Shift+F · ⌘F). 첫 열기 때만 view.ts 가 동적으로 읽는다 — 진입 청크에 애드온이 실리지 않는다.
-//
-// 찾기는 Enter 를 누를 때만 실행한다. 일치는 터미널 선택 하나로만 보인다: decorations 는 xterm 의
-// allowProposedApi 를 요구하므로 쓰지 않는다. 닫으면 선택을 지우고 애드온을 dispose 해 리스너와 줄 캐시를 놓는다.
-// 찾기 줄의 입력은 xterm 의 textarea 가 아니라 이 입력칸이 받으므로 검색어는 PTY 로 가지 않는다.
-
+// 검색 모듈과 애드온은 찾기 줄을 처음 열 때만 불러온다.
+import type { HistoryView } from "../../shared/history-view";
+import { findHistory, selectMatch, type Match } from "./history-search";
 import { SearchAddon } from "@xterm/addon-search";
 import type { Terminal } from "@xterm/xterm";
 
@@ -19,6 +16,7 @@ export function openTerminalSearch(
   term: Terminal,
   host: HTMLElement,
   onClosed: (restoreFocus: boolean) => void,
+  history?: HistoryView,
 ): TerminalSearchBar {
   const addon = new SearchAddon();
   term.loadAddon(addon);
@@ -41,23 +39,59 @@ export function openTerminalSearch(
   bar.append(input, status);
   host.append(bar);
 
-  // 찾기는 항상 대소문자 무시 literal 이다 (addon 기본값). 검색어가 비면 상태만 비운다.
-  // Enter 는 가장 최근 출력에서 위(오래된 쪽)로, Shift+Enter 는 아래(최근 쪽)로 찾는다. 끝에서는 반대편으로 돈다.
-  // 검색어가 바뀐 Enter 는 옛 선택에서 이어 찾지 않도록 선택을 먼저 지운다. 선택이 없으면 애드온은 Enter 에 버퍼 끝,
-  // Shift+Enter 에 처음부터 찾는다.
   let lastQuery = "";
-  const find = (downward: boolean): void => {
+  let previous: Match | null = null;
+  let mark: Range | undefined;
+  const clearMatch = () => {
+    const selection = window.getSelection();
+    if (mark && selection?.rangeCount && selection.getRangeAt(0) === mark) selection.removeAllRanges();
+    mark = undefined;
+    previous = null;
+  };
+  let generation = 0;
+  const find = async (down: boolean): Promise<void> => {
+    const current = ++generation;
     const query = input.value;
-    if (query.length === 0) {
-      lastQuery = "";
-      status.textContent = "";
-      return;
-    }
+    const cancelled = () => generation !== current || query !== input.value;
     if (query !== lastQuery) {
       lastQuery = query;
+      clearMatch();
       term.clearSelection();
     }
-    const found = downward ? addon.findNext(query) : addon.findPrevious(query);
+    status.textContent = "";
+    if (!query) return;
+    const old = term.getSelectionPosition()?.start;
+    const found = down ? addon.findNext(query) : addon.findPrevious(query);
+    const hit = term.getSelectionPosition()?.start;
+    const wrapped = old && hit && (hit.y - old.y || hit.x - old.x) * (down ? 1 : -1) <= 0;
+    // 애드온이 실시간 버퍼 끝에서 반대편으로 돌아갈 때 그 사이의 파일을 먼저 찾는다.
+    if (history && term.buffer.active.type === "normal" && (previous || !found || wrapped || (down && !old))) {
+      status.textContent = "…";
+      try {
+        const scan = (cursor: Match | null) =>
+          findHistory(history, term.buffer.normal, query, down, cursor, cancelled);
+        let match = await scan(previous);
+        if (!match && previous && !found && !cancelled()) match = await scan(null);
+        if (cancelled()) return;
+        if (match) {
+          term.clearSelection();
+          await history.go(match.row, { cancelled });
+          if (cancelled()) return;
+          mark = selectMatch(host, match, query.length);
+          previous = match;
+          status.textContent = "";
+          return;
+        }
+      } catch (error) {
+        if (!cancelled()) {
+          status.textContent = "Search failed";
+          history.host.error(error);
+        }
+        return;
+      }
+    }
+    clearMatch();
+    if (found) history?.close();
     status.textContent = found ? "" : "No matches";
   };
 
@@ -67,7 +101,7 @@ export function openTerminalSearch(
     if (ev.key === "Enter") {
       ev.preventDefault();
       ev.stopPropagation();
-      find(ev.shiftKey);
+      void find(ev.shiftKey);
     } else if (ev.key === "Escape") {
       ev.preventDefault();
       ev.stopPropagation();
@@ -78,6 +112,8 @@ export function openTerminalSearch(
 
   const close = (restoreFocus: boolean): void => {
     // addon.dispose 는 일치 장식만 지운다. 일치 표시인 선택은 터미널에 남아 있으므로 따로 지운다.
+    generation++;
+    clearMatch();
     term.clearSelection();
     addon.dispose();
     bar.remove();

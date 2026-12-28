@@ -1,3 +1,6 @@
+// 라이브 화면은 하단 기준 거리, 파일은 새 출력이 쌓여도 변하지 않는 세션 내 행 번호다.
+export type ScrollPosition = number | { row: number };
+
 // 좌표는 하단 기준 줄 수다. 복원 중에는 불완전한 현재 버퍼보다 보류값을 우선한다 (ADR-0019).
 export function scrollOffsetToRemember(
   pending: number | null,

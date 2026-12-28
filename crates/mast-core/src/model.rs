@@ -140,24 +140,30 @@ impl Workspace {
     ///
     /// 첫 위반에서 사람이 읽을 사유 문자열로 실패한다.
     pub fn validate(&self) -> Result<(), String> {
-        let leaf_list = self.layout.leaves();
-        let leaf_set: std::collections::BTreeSet<PaneId> = leaf_list.iter().copied().collect();
-        if leaf_list.len() != leaf_set.len() {
-            return Err(format!("workspace {:?}: layout 에 중복 leaf", self.id));
-        }
         let split_list = self.layout.split_ids();
         let split_set: std::collections::BTreeSet<SplitId> = split_list.iter().copied().collect();
         if split_list.len() != split_set.len() {
             return Err(format!("workspace {:?}: layout 에 중복 split id", self.id));
         }
+        self.validate_panes()
+    }
+
+    // 저장 파일을 읽을 때 split ID 중복은 다른 종류의 ID와 함께 앱 전체에서 확인한다.
+    pub(crate) fn validate_panes(&self) -> Result<(), String> {
+        let leaf_list = self.layout.leaves();
+        let leaf_set: std::collections::BTreeSet<PaneId> = leaf_list.iter().copied().collect();
+        if leaf_list.len() != leaf_set.len() {
+            return Err(format!("workspace {:?}: layout 에 중복 leaf", self.id));
+        }
         self.layout
             .validate_ratios()
             .map_err(|e| format!("workspace {:?}: {e}", self.id))?;
-        let key_set: std::collections::BTreeSet<PaneId> = self.panes.keys().copied().collect();
-        if leaf_set != key_set {
+        if leaf_set.iter().ne(self.panes.keys()) {
             return Err(format!(
                 "workspace {:?}: layout leaf 집합 {:?} != panes 키 집합 {:?}",
-                self.id, leaf_set, key_set
+                self.id,
+                leaf_set,
+                self.panes.keys()
             ));
         }
         if !self.panes.contains_key(&self.active_pane) {

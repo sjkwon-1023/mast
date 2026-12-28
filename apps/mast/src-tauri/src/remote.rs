@@ -56,20 +56,13 @@ fn failed(reason: String) -> RemoteState {
 /// 하기 때문이다.
 pub fn init(
     app: &AppHandle,
+    port: Option<u16>,
     dispatcher: Arc<Mutex<Dispatcher>>,
     sessions: Arc<SessionManager>,
 ) -> RemoteState {
-    // 설정을 못 읽는 것은 여기서 말하지 않는다. 같은 파일을 `get_ui_settings` 가
-    // 다시 읽어 프론트 상태 라인에 사유를 띄우는 것이 loud-fail 계약의 담당자이고
-    // (`logfile::init` 과 같은 판단), 여기서 `failed` 로 바꾸면 폰트 오타 하나가
-    // 원격 실패로 둔갑해 보고된다.
-    let Ok(settings) = crate::commands::read_ui_settings(app) else {
+    let Some(port) = port else {
         return RemoteState::Off;
     };
-    let Some(remote) = settings.remote else {
-        return RemoteState::Off;
-    };
-    let port = remote.port;
 
     let data_dir = match app.path().app_data_dir() {
         // state.json 옆 — 사용자가 토큰을 지워 재발급하는 그 디렉터리다.

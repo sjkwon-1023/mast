@@ -209,6 +209,146 @@ describe("TabView first frame", () => {
     };
   }
 
+  it("파일을 지원하는 서버에는 맨 위 요청 때만 탭과 세션을 보내며 원격 입력을 만들지 않는다", async () => {
+    const calls: string[] = [];
+    const screen = "new line\r\n".repeat(600);
+    view = await mountWith(async (input) => {
+      const url = String(input);
+      if (url.includes("/history?")) {
+        calls.push(url);
+        const start = url.endsWith("at=0") ? 0 : 128;
+        const data = Array.from({ length: 128 }, (_, i) => "\nLog " + (start + i)).join("\r");
+        return new Response(JSON.stringify({ first: 0, total: 1000, start, data }));
+      }
+      const response = screenResponse(url, screen);
+      response.headers.set("X-Mast-History-End", "1000");
+      return response;
+    });
+    const key = (name: string) => window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: name, ctrlKey: true, cancelable: true }),
+    );
+    expect(calls).toEqual([]);
+    expect(key("Home")).toBe(false);
+    await until(() => !!view?.root.querySelector(".history-viewport"), "archive");
+    expect(calls).toEqual([
+      "/api/tabs/7/history?session=4242:7&at=0",
+      "/api/tabs/7/history?session=4242:7&at=128",
+    ]);
+    expect(view.root.querySelector(".history-viewport")?.textContent).toMatch(/^Log 0\nLog 1\n/);
+    expect(key("End")).toBe(false);
+    expect(view.root.querySelector(".history-viewport")).toBeNull();
+    expect(view.root.querySelector(".screen-pre")?.textContent).toContain("new line");
+  });
+
+  it("폴링 사이에 출력이 1천 행 늘어도 보이는 버퍼 바로 위를 읽는다", async () => {
+    const calls: string[] = [];
+    view = await mountWith(async input => {
+      const url = String(input);
+      if (url.includes("/history?")) {
+        calls.push(url);
+        const at = Number(new URL(url, "http://localhost").searchParams.get("at"));
+        const start = Math.floor(at / 128) * 128;
+        const data = Array.from({ length: 128 }, (_, i) => "\nLog " + (start + i)).join("\r");
+        return new Response(JSON.stringify({ first: 0, total: 2000, start, data }));
+      }
+      const response = screenResponse(url, "line\r\n".repeat(600));
+      response.headers.set("X-Mast-History-End", "1000");
+      return response;
+    });
+    view.root.querySelector(".screen-text")!.dispatchEvent(new WheelEvent("wheel", { deltaY: -2 }));
+    await until(() => !!view?.root.querySelector(".history-viewport"), "archive");
+    expect(calls[0]).toMatch(/at=485$/);
+    expect(view.root.querySelector(".history-viewport")?.textContent).toContain("Log 485\n");
+  });
+
+  it("WebKit의 터치 클릭은 허용하고 입력창의 포커스 이동만 막는다", async () => {
+    const send = (await mount(SCREEN)).root.querySelector(".composer-send")!;
+    expect(send.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch", cancelable: true }))).toBe(true);
+    expect(send.dispatchEvent(new MouseEvent("mousedown", { cancelable: true }))).toBe(false);
+  });
+
+  it("폭이 바뀌며 맨 아래로 맞춰진 뒤 키보드가 올라와도 마지막 줄을 따라간다", async () => {
+    view = await mount(SCREEN);
+    const out = view.root.querySelector<HTMLElement>(".screen-text")!;
+    const input = view.root.querySelector("textarea")!;
+    let height = 723, content = 10019, top = 0;
+    Object.defineProperties(out, {
+      clientHeight: { get: () => height },
+      scrollHeight: { get: () => content },
+      scrollTop: { get: () => top, set: (v: number) => { top = Math.min(v, content - height); } },
+    });
+    typeInto(input, "하나");
+    expect(top).toBe(9296);
+    content = 10001;
+    // 도구 모음이 한 줄로 합쳐진 뒤 가상 키보드가 올라온다.
+    height += 44;
+    top = content - height;
+    height = 561;
+    out.dispatchEvent(new Event("scroll"));
+    typeInto(input, "둘");
+    expect(top).toBe(content - height);
+    top -= 200;
+    out.dispatchEvent(new Event("scroll"));
+    typeInto(input, "셋");
+    expect(top).toBe(content - height - 200);
+  });
+
+  it("재접속 후 짧은 진행률만 보여도 터치로 첫 페이지를 열 수 있다", async () => {
+    view = await mountWith(async input => {
+      const url = String(input);
+      if (url.includes("/history?"))
+        return new Response(JSON.stringify({ first: 0, total: 1, start: 0, data: "old output" }));
+      const response = screenResponse(url, "60%\r");
+      response.headers.set("X-Mast-History-End", "1");
+      response.headers.set("X-Mast-End-Offset", "2060000");
+      return response;
+    });
+    const { box, up } = scrollKeys(view);
+    expect(box.hidden).toBe(false);
+    up.click();
+    await until(() => !!view?.root.querySelector(".history-viewport"), "first page");
+    expect(view.root.querySelector(".history-viewport")?.textContent).toBe("old output");
+    view.root.querySelector<HTMLButtonElement>(".scroll-down")!.click();
+    expect(box.hidden).toBe(false);
+  });
+
+  it("짧은 화면의 휠과 입력 선택, 브라우저 단축키는 파일을 요청하지 않는다", async () => {
+    const history = vi.fn(async () => new Response(null, { status: 500 }));
+    view = await mountWith(async input => {
+      if (String(input).includes("/history?")) return history();
+      const response = screenResponse(String(input), "short\r\n".repeat(40));
+      response.headers.set("X-Mast-History-End", "1");
+      return response;
+    });
+    const input = view.root.querySelector("textarea")!;
+    const out = view.root.querySelector(".screen-text")!;
+    for (const mods of [{ ctrlKey: true, shiftKey: true }, { altKey: true }, { metaKey: true }]) {
+      const key = new KeyboardEvent("keydown", { key: "Home", ...mods, bubbles: true, cancelable: true });
+      input.dispatchEvent(key);
+      expect(key.defaultPrevented).toBe(false);
+      out.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
+    }
+    expect(history).not.toHaveBeenCalled();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", ctrlKey: true }));
+    await until(() => view!.root.querySelector(".notice")?.textContent?.includes("Cannot load") ?? false, "file error");
+    expect(history).toHaveBeenCalledOnce();
+  });
+
+  it("한글 앞에서 자동으로 비워진 한 칸만 제거하고 실제 띄어쓰기는 보존한다", async () => {
+    const prefix = "x".repeat(119);
+    const text = [prefix + "한글", prefix + " 한글"];
+    const mounted = await mount(text.join("\r\n"));
+    expect(mounted.root.querySelector(".screen-pre")?.textContent).toBe(text.join("\n"));
+  });
+
+  it("이전 서버의 5천 행 스크롤에는 파일 요청을 보내지 않는다", async () => {
+    view = await mount("legacy\r\n".repeat(900));
+    expect(view.root.querySelector(".screen-pre")?.textContent?.split("\n")).toHaveLength(900);
+    const home = new KeyboardEvent("keydown", { key: "Home", ctrlKey: true, cancelable: true });
+    window.dispatchEvent(home);
+    expect(home.defaultPrevented).toBe(false);
+  });
+
   it("일반 터미널의 출력이 5,000행을 넘으면 현재 화면을 포함한 최근 5,000행만 보여 준다", async () => {
     const rows = Array.from({ length: 5_001 }, (_, i) => String(i));
     const mounted = await mount(rows.join("\r\n"));

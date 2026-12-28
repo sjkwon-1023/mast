@@ -17,6 +17,11 @@ pub(crate) enum Route {
         since: Option<u64>,
         session: Option<String>,
     },
+    History {
+        tab: u64,
+        session: Option<String>,
+        at: i64,
+    },
     Input {
         tab: u64,
         session: Option<String>,
@@ -61,13 +66,33 @@ pub(crate) fn route(method: Method, path: &str, query: Option<&str>) -> Route {
         };
     }
 
-    let segments: Vec<&str> = rest.split('/').collect();
-    match segments.as_slice() {
-        ["api", "state"] if method == Method::Get => Route::State,
-        ["api", "tabs", tab, "screen"] if method == Method::Get => {
-            let Some(tab) = parse_u64(tab) else {
-                return Route::NotFound;
+    if method == Method::Get {
+        if rest == "api/state" {
+            return Route::State;
+        }
+        if let Some(asset) = rest.strip_prefix("remote/") {
+            return if asset.split('/').all(is_safe_segment) {
+                Route::Static {
+                    key: rest.to_string(),
+                }
+            } else {
+                Route::NotFound
             };
+        }
+    }
+
+    let Some((tab, action)) = rest
+        .strip_prefix("api/tabs/")
+        .and_then(|path| path.split_once('/'))
+    else {
+        return Route::NotFound;
+    };
+    let Some(tab) = parse_u64(tab) else {
+        return Route::NotFound;
+    };
+    let session = session_param(query);
+    match (method, action) {
+        (Method::Get, "screen") => {
             let since = match query_param(query, "since") {
                 None => None,
                 Some(raw) => match parse_u64(raw) {
@@ -78,22 +103,15 @@ pub(crate) fn route(method: Method, path: &str, query: Option<&str>) -> Route {
             Route::Screen {
                 tab,
                 since,
-                session: session_param(query),
+                session,
             }
         }
-        ["api", "tabs", tab, "input"] if method == Method::Post => {
-            let Some(tab) = parse_u64(tab) else {
-                return Route::NotFound;
-            };
-            Route::Input {
-                tab,
-                session: session_param(query),
-            }
-        }
-        ["api", "tabs", tab, "resize"] if method == Method::Post => {
-            let Some(tab) = parse_u64(tab) else {
-                return Route::NotFound;
-            };
+        (Method::Get, "history") => match query_param(query, "at").and_then(|s| s.parse().ok()) {
+            Some(at) => Route::History { tab, session, at },
+            None => Route::BadRequest,
+        },
+        (Method::Post, "input") => Route::Input { tab, session },
+        (Method::Post, "resize") => {
             let mode = match query_param(query, "mode") {
                 Some("desktop") => ResizeMode::Desktop,
                 Some("mobile") => {
@@ -105,24 +123,9 @@ pub(crate) fn route(method: Method, path: &str, query: Option<&str>) -> Route {
                     };
                     ResizeMode::Mobile { cols, rows }
                 }
-                // 모드 누락·오타는 깨진 쿼리다. 기본값을 지어내면 클라이언트가
-                // 어느 쪽을 요청했는지와 서버가 한 일이 갈린다.
                 _ => return Route::BadRequest,
             };
-            Route::Resize {
-                tab,
-                session: session_param(query),
-                mode,
-            }
-        }
-        ["remote", tail @ ..] if method == Method::Get && !tail.is_empty() => {
-            if tail.iter().all(|seg| is_safe_segment(seg)) {
-                Route::Static {
-                    key: rest.to_string(),
-                }
-            } else {
-                Route::NotFound
-            }
+            Route::Resize { tab, session, mode }
         }
         _ => Route::NotFound,
     }
@@ -189,6 +192,22 @@ mod tests {
 
     fn get(path: &str, query: Option<&str>) -> Route {
         route(Method::Get, path, query)
+    }
+
+    #[test]
+    fn history_uses_a_signed_row_and_a_session() {
+        let url = "/api/tabs/7/history";
+        assert_eq!(
+            get(url, Some("at=-9&session=1:4")),
+            Route::History {
+                tab: 7,
+                session: Some("1:4".into()),
+                at: -9
+            }
+        );
+        assert_eq!(get(url, Some("at=1.2")), Route::BadRequest);
+        assert_eq!(get(url, None), Route::BadRequest);
+        assert_eq!(route(Method::Post, url, None), Route::NotFound);
     }
 
     #[test]

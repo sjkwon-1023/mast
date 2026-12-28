@@ -26,6 +26,7 @@ pub mod document;
 pub mod firewall;
 pub(crate) mod flow;
 pub mod git;
+pub mod history;
 pub mod model;
 pub mod notes;
 pub mod notify;

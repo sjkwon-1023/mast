@@ -543,7 +543,7 @@ export class WorkspaceView {
         }
         case "terminal": {
           const { RecordView } = await import("../viewers/record/view");
-          return (host) => new RecordView(host, target.tab);
+          return (host) => new RecordView(host, target.tab, this.showError);
         }
         case "folderBrowser": {
           const { FolderView } = await import("../viewers/folder/view");

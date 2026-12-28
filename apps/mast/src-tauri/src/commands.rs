@@ -80,14 +80,13 @@ fn notes_access<'a>(
 ) -> Result<NoteAccess<'a>, String> {
     let access = notes.lock()?;
     if let NoteScope::Workspace { workspace } = scope {
-        let live = dispatcher
+        if dispatcher
             .lock()
             .unwrap()
             .state()
-            .workspaces
-            .iter()
-            .any(|ws| ws.id == workspace);
-        if !live {
+            .workspace(workspace)
+            .is_none()
+        {
             return Err(UNKNOWN_WORKSPACE.to_owned());
         }
     }
@@ -143,19 +142,16 @@ fn dispatch_with_notes(
             let access = notes
                 .lock()
                 .map_err(|message| CommandError::NoteStorage { message })?;
+            if dispatcher
+                .lock()
+                .unwrap()
+                .state()
+                .workspace(workspace)
+                .is_none()
             {
-                let live = dispatcher
-                    .lock()
-                    .unwrap()
-                    .state()
-                    .workspaces
-                    .iter()
-                    .any(|ws| ws.id == workspace);
-                if !live {
-                    return Err(CommandError::UnknownTarget {
-                        target: format!("workspace {}", workspace.0),
-                    });
-                }
+                return Err(CommandError::UnknownTarget {
+                    target: format!("workspace {}", workspace.0),
+                });
             }
             access
                 .delete_workspace(workspace)
@@ -394,15 +390,7 @@ pub(crate) fn forget_record_after_respawn(records: &RecordStore, tab: TabId) {
     }
 }
 
-/// 끝난 터미널 탭의 **기록 바이트** (ADR-0018) — 프론트의 기록 뷰가 마운트 때 한 번
-/// 읽어 읽기 전용 터미널에 그대로 흘려보낸다. 응답은 `attach_terminal`·`fs_read_chunk`
-/// 와 같은 raw `Response` 다 (base64 왕복 없음).
-///
-/// **파일이 없으면 빈 body 이고 에러가 아니다** — 화면 없이 끝난 탭(빈 기록은 애초에
-/// 쓰지 않는다)과 기록이 이미 지워진 탭이 정상 상태이며, 뷰가 안내 한 줄을 그린다.
-///
-/// Dispatcher lock 도 세션 레지스트리도 타지 않는다: 기록은 모델 밖 파일이고 주소는
-/// 탭 id 하나다. I/O 는 `fs_read_chunk` 선례대로 `spawn_blocking` 안에서 돈다.
+/// 끝난 탭의 마지막 화면과 스크롤 페이지 유무를 보낸다. 기록이 없으면 끝의 플래그만 있다.
 #[tauri::command]
 pub async fn read_tab_record(state: State<'_, AppState>, tab: u64) -> Result<Response, String> {
     let records = Arc::clone(&state.records);
@@ -410,7 +398,38 @@ pub async fn read_tab_record(state: State<'_, AppState>, tab: u64) -> Result<Res
         .await
         .map_err(|err| format!("read_tab_record task join failed (tab={tab}): {err}"))?
         .map_err(|err| format!("cannot read the record of tab {tab}: {err}"))?;
-    Ok(Response::new(bytes.unwrap_or_default()))
+    // IPC에만 페이지 유무 한 바이트를 덧붙인다. 디스크의 기록 형식은 그대로다.
+    let mut bytes = bytes.unwrap_or_default();
+    bytes.push(u8::from(state.records.has_history(TabId(tab))));
+    Ok(Response::new(bytes))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HistorySource {
+    Session(SessionId),
+    Tab(TabId),
+}
+
+#[tauri::command]
+pub async fn read_history_page(
+    state: State<'_, AppState>,
+    source: HistorySource,
+    at: i64,
+) -> Result<Option<mast_core::history::HistoryPage>, String> {
+    let page = match source {
+        HistorySource::Session(id) => {
+            let pty = session(&state, id)?;
+            tauri::async_runtime::spawn_blocking(move || pty.history_page(at))
+        }
+        HistorySource::Tab(tab) => {
+            let records = Arc::clone(&state.records);
+            tauri::async_runtime::spawn_blocking(move || records.history_page(tab, at))
+        }
+    };
+    page.await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 /// 현재 상태 스냅샷 (`{ revision, state }`) — 부팅·재동기화용.
@@ -430,8 +449,8 @@ pub async fn get_state(state: State<'_, AppState>) -> Result<serde_json::Value, 
 }
 
 /// 터미널 출력 스트림 접속(재접속). raw body
-/// `[u64 LE end_offset][u8 first_attach][replay bytes]` 를 돌려주고, 이후 출력은
-/// `on_output` 채널로 `[u64 LE offset][bytes]` 프레임이 흐른다. Dispatcher lock
+/// `[u64 LE end_offset][u64 LE history_end][u8 first_attach][replay bytes]` 를 돌려주고, 이후 출력은
+/// `on_output` 채널로 `[u64 LE offset][u64 LE history_end][bytes]` 프레임이 흐른다. Dispatcher lock
 /// 불필요 (핫패스).
 ///
 /// `first_attach` (1 = 이 세션의 최초 attach): 프론트가 replay 속 단말 질의에
@@ -459,9 +478,10 @@ pub fn attach_terminal(
     // 1) 채널 먼저 장착 —
     sink.attach(on_output);
     // 2) — 그 다음 reattach (flow 리셋 + 일관 스냅샷).
-    let (end_offset, replay) = handle.reattach();
-    let mut body = Vec::with_capacity(9 + replay.len());
+    let (end_offset, history_end, replay) = handle.reattach();
+    let mut body = Vec::with_capacity(17 + replay.len());
     body.extend_from_slice(&end_offset.to_le_bytes());
+    body.extend_from_slice(&history_end.to_le_bytes());
     body.push(u8::from(first_attach));
     body.extend_from_slice(&replay);
     Ok(Response::new(body))
@@ -805,9 +825,7 @@ pub fn get_ui_settings(app: AppHandle) -> Result<UiSettings, String> {
     Ok(settings)
 }
 
-/// [`get_ui_settings`] 의 알맹이 — 커맨드가 아닌 호출자도 쓴다. 부팅 시
-/// [`crate::logfile::init`] 이 `log` 플래그를 보려고 프론트보다 먼저 부른다
-/// (프론트의 `get_ui_settings` 는 webview 가 뜬 뒤라 너무 늦다).
+/// 앱 부팅, 웹뷰 초기화와 실행 중 pane 읽기 권한 확인에서 사용한다.
 pub(crate) fn read_ui_settings(app: &AppHandle) -> Result<UiSettings, String> {
     let dir = app
         .path()

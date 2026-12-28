@@ -174,21 +174,43 @@ impl OscScanner {
     /// 않는다(passthrough). 미완성 시퀀스는 내부 상태로 유지되어 다음 `feed` 에서
     /// 이어서 처리된다.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<OscEvent> {
+        self.scan(bytes, |_, _| {})
+    }
+
+    /// 캡처 파서가 따로 처리할 제어 시퀀스의 끝과 마지막 바이트를 전달한다.
+    pub(crate) fn scan(
+        &mut self,
+        bytes: &[u8],
+        mut control: impl FnMut(usize, u8),
+    ) -> Vec<OscEvent> {
         let mut events = Vec::new();
-        for &b in bytes {
+        for (index, &b) in bytes.iter().enumerate() {
             match self.state {
                 State::Ground => {
                     if b == ESC {
                         self.state = State::Esc;
                     }
                 }
-                State::Esc => {
+                State::CollectEsc if b == b'\\' => {
+                    if let Some(ev) = self.finish() {
+                        events.push(ev);
+                    }
+                }
+                State::Esc | State::CollectEsc => {
+                    // ST 이외의 ESC 시퀀스는 앞의 미종결 OSC를 중단한다.
+                    if matches!(self.state, State::CollectEsc) {
+                        self.discard();
+                    }
                     if b == b']' {
                         self.begin_collect();
                     } else if b == b'[' {
                         self.begin_csi();
+                    } else if matches!(b, b'D' | b'E') {
+                        control(index + 1, b);
+                        self.state = State::Ground;
                     } else if b == b'c' {
                         // RIS — 파라미터가 없는 2바이트 시퀀스라 여기서 끝난다.
+                        control(index + 1, b);
                         events.push(OscEvent::TerminalReset { soft: false });
                         self.state = State::Ground;
                     } else if b == ESC {
@@ -222,6 +244,18 @@ impl OscScanner {
                         }
                         // 최종 바이트 — 여기서 시퀀스가 끝난다.
                         0x40..=0x7e => {
+                            if b == b'b' && !self.overflow {
+                                control(index + 1, b);
+                            } else if b == b'J' && !self.overflow {
+                                let arg = self.buf.split(|&b| b == b';').next().unwrap();
+                                let arg = arg.strip_prefix(b"?").unwrap_or(arg);
+                                if arg
+                                    .strip_suffix(b"3")
+                                    .is_some_and(|prefix| prefix.iter().all(|&b| b == b'0'))
+                                {
+                                    control(index + 1, b);
+                                }
+                            }
                             if let Some(ev) = self.finish_csi(b) {
                                 events.push(ev);
                             }
@@ -250,35 +284,6 @@ impl OscScanner {
                         self.buf.clear();
                     } else {
                         self.buf.push(b);
-                    }
-                }
-                State::CollectEsc => {
-                    if b == b'\\' {
-                        // ST(`ESC \`) 종결.
-                        if let Some(ev) = self.finish() {
-                            events.push(ev);
-                        }
-                    } else if b == b']' {
-                        // OSC 도중 새 OSC 시작 — 기존 시퀀스는 미종결로 폐기.
-                        self.begin_collect();
-                    } else if b == b'[' {
-                        // 같은 규율의 CSI 판 — 종결되지 않은 OSC 뒤에 붙은 DECSET 을
-                        // 놓치지 않는다.
-                        self.begin_csi();
-                    } else if b == b'c' {
-                        // 같은 이유로 RIS 도 놓치지 않는다. 미종결 OSC 는 폐기하고
-                        // 리셋만 보고한다.
-                        self.discard();
-                        events.push(OscEvent::TerminalReset { soft: false });
-                        self.state = State::Ground;
-                    } else if b == ESC {
-                        // 기존 시퀀스 폐기, 새 ESC 시퀀스 판별로 진입.
-                        self.discard();
-                        self.state = State::Esc;
-                    } else {
-                        // ESC + 기타 — OSC 가 중단되고 다른 시퀀스가 시작됐다. 폐기.
-                        self.discard();
-                        self.state = State::Ground;
                     }
                 }
             }

@@ -13,11 +13,13 @@
 //! respawn 성공 시 삭제, 탭 닫기 시 삭제, 부팅 시 [`RecordStore::sweep`])은
 //! ADR-0018 이 정의하고 글루가 집행한다.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
+use crate::history::{Archive, HistoryPage};
 use crate::model::TabId;
 
 /// 기록 파일 하나의 크기 상한 — 이보다 큰 파일은 읽지 않고 에러다.
@@ -34,14 +36,37 @@ pub struct SweepReport {
     pub failed: usize,
 }
 
-/// 기록 파일 디렉터리. 상태를 들지 않으므로 스레드 간 공유가 자유롭다.
+/// 기존 기록 파일은 재시작 후에도 남는다. 스크롤 페이지는 열린 탭 수명까지만 보관한다.
 pub struct RecordStore {
     dir: PathBuf,
+    histories: Mutex<HashMap<TabId, Arc<Mutex<Archive>>>>,
 }
 
 impl RecordStore {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            histories: Mutex::default(),
+        }
+    }
+
+    pub fn keep_history(&self, tab: TabId, archive: Archive) {
+        self.histories
+            .lock()
+            .unwrap()
+            .insert(tab, Arc::new(Mutex::new(archive)));
+    }
+
+    pub fn has_history(&self, tab: TabId) -> bool {
+        self.histories.lock().unwrap().contains_key(&tab)
+    }
+
+    pub fn history_page(&self, tab: TabId, at: i64) -> io::Result<Option<HistoryPage>> {
+        let archive = self.histories.lock().unwrap().get(&tab).cloned();
+        match archive {
+            Some(archive) => archive.lock().unwrap().page(at),
+            None => Ok(None),
+        }
     }
 
     pub fn path(&self, tab: TabId) -> PathBuf {
@@ -98,6 +123,7 @@ impl RecordStore {
     /// 기록을 지운다. 없으면 `Ok(())` — 호출자 셋(respawn 성공·탭 닫기·빈 기록)
     /// 모두 "없어야 한다"가 의도라 부재는 성공이다.
     pub fn remove(&self, tab: TabId) -> io::Result<()> {
+        self.histories.lock().unwrap().remove(&tab);
         match fs::remove_file(self.path(tab)) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -271,6 +297,30 @@ mod tests {
         store.remove(TabId(4)).unwrap();
         assert!(store.read(TabId(4)).unwrap().is_none());
         store.remove(TabId(4)).unwrap();
+    }
+
+    #[test]
+    fn ended_tab_keeps_the_last_partial_page_until_close_or_restart() {
+        let (_dir, store) = store();
+        let tab = TabId(5);
+        let mut history = crate::history::History::default();
+        let lines = (1..=600).map(|i| format!("n{i}\r\n")).collect::<String>();
+        history.record(
+            lines.as_bytes(),
+            (80, 5),
+            &mut crate::osc::OscScanner::new(),
+            Vec::new,
+        );
+        store.keep_history(tab, history.finish().unwrap().unwrap());
+        assert!(history.page(0).unwrap().is_none());
+        assert!(store.has_history(tab));
+        let first = store.history_page(tab, 0).unwrap().unwrap();
+        let last = store.history_page(tab, -1).unwrap().unwrap();
+        assert!(first.data.starts_with("n1\r"));
+        assert!(last.data.ends_with("n596"));
+        store.remove(tab).unwrap();
+        assert!(!store.has_history(tab));
+        assert!(store.history_page(tab, 0).unwrap().is_none());
     }
 
     #[test]

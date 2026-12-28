@@ -19,21 +19,21 @@ import type { TabId } from "../../../shared/types";
 import { EMPTY_RECORD_NOTICE, RecordView, writeRecord } from "./view";
 
 const h = vi.hoisted(() => ({
-  readTabRecord: vi.fn(async (_tab: TabId) => new ArrayBuffer(0)),
+  readTabRecord: vi.fn(async (_tab: TabId) => ({ body: new Uint8Array(), paged: false })),
 }));
 
 vi.mock("../../../infrastructure/backend", () => ({
   readTabRecord: h.readTabRecord,
+  readHistoryPage: async () => ({ first: 0, start: 0, total: 1, data: "copy me" }),
 }));
 
-function bodyOf(text: string): ArrayBuffer {
-  const bytes = new TextEncoder().encode(text);
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+function bodyOf(text: string) {
+  return new TextEncoder().encode(text);
 }
 
 /** headless 인스턴스에 기록을 써 넣고 파서가 소화할 때까지 기다린다 — write 는
  *  비동기 큐라 빈 write 의 콜백이 앞선 write 의 완료 지점이 된다. */
-async function render(body: ArrayBuffer): Promise<Terminal> {
+async function render(body: Uint8Array): Promise<Terminal> {
   // `allowProposedApi` 없이는 `buffer` 접근이 throw 한다 (@xterm/headless 6.0.0 —
   // `@xterm/xterm` 브라우저 빌드와 다른 지점, v0.3.19 의 회귀).
   const term = new Terminal({ allowProposedApi: true, cols: 40, rows: 6 });
@@ -50,7 +50,7 @@ describe("writeRecord", () => {
   it("hands raw bytes to the terminal without a string round-trip", () => {
     const written: (Uint8Array | string)[] = [];
     const bytes = new Uint8Array([0x1b, 0x5b, 0x33, 0x31, 0x6d, 0xff, 0x68, 0x69]);
-    writeRecord({ write: (data) => written.push(data) }, bytes.buffer);
+    writeRecord({ write: (data) => written.push(data) }, bytes);
     expect(written).toHaveLength(1);
     expect(written[0]).toBeInstanceOf(Uint8Array);
     expect([...(written[0] as Uint8Array)]).toEqual([...bytes]);
@@ -58,7 +58,7 @@ describe("writeRecord", () => {
 
   it("writes the empty-record notice instead of leaving a blank screen", () => {
     const written: (Uint8Array | string)[] = [];
-    writeRecord({ write: (data) => written.push(data) }, new ArrayBuffer(0));
+    writeRecord({ write: (data) => written.push(data) }, new Uint8Array());
     expect(written).toEqual([EMPTY_RECORD_NOTICE]);
   });
 
@@ -75,7 +75,7 @@ describe("writeRecord", () => {
   });
 
   it("renders the notice for a tab whose record is empty", async () => {
-    const term = await render(new ArrayBuffer(0));
+    const term = await render(new Uint8Array());
     expect(lineAt(term, 0)).toBe(EMPTY_RECORD_NOTICE.trim());
     term.dispose();
   });
@@ -90,8 +90,36 @@ function keyDown(key: string, keyCode: number, init: KeyboardEventInit = {}): Ke
 // 기록 화면의 배선 — RecordView 가 띄운 실제 브라우저 xterm 을 쓴다. PTY 가 없어 입력이 나갈
 // 곳이 없으므로 `onData` 로 막힘을 보고, 선택 복사는 클립보드 쓰기로 본다.
 describe("RecordView 입력과 복사", () => {
+  it("파일 복사가 거절되면 같은 선택을 다시 복사할 수 있다", async () => {
+    h.readTabRecord.mockResolvedValueOnce({ body: bodyOf("live"), paged: true });
+    const denied = new Error("denied");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const writeText = vi.fn(async () => {}).mockRejectedValueOnce(denied);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const view = new RecordView(document.body, 7 as unknown as TabId);
+    try {
+      const { term } = view as unknown as { term: BrowserTerminal };
+      await Promise.resolve();
+      term.textarea!.dispatchEvent(keyDown("Home", 36, { ctrlKey: true }));
+      await vi.waitFor(() => expect(view.root.querySelector("[data-row]")).not.toBeNull());
+      const selection = window.getSelection()!;
+      selection.selectAllChildren(view.root.querySelector("[data-row]")!);
+      const copy = () => term.textarea!.dispatchEvent(keyDown("c", 67, { ctrlKey: true }));
+      copy();
+      await vi.waitFor(() => expect(error).toHaveBeenCalledWith("clipboard write failed", denied));
+      expect(selection.toString()).toBe("copy me");
+      copy();
+      await vi.waitFor(() => expect(selection.isCollapsed).toBe(true));
+      expect(writeText).toHaveBeenCalledTimes(2);
+    } finally {
+      error.mockRestore();
+      view.dispose();
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("키 입력은 전송되지 않고, 선택한 텍스트는 Ctrl+C 로 복사된다", async () => {
-    h.readTabRecord.mockResolvedValueOnce(bodyOf("copy me"));
+    h.readTabRecord.mockResolvedValueOnce({ body: bodyOf("copy me"), paged: false });
     const writeText = vi.fn(async (_text: string) => undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     const host = document.createElement("div");
@@ -103,6 +131,7 @@ describe("RecordView 입력과 복사", () => {
       // 기록 읽기는 생성 뒤 microtask 에서 돈다 — 그 write 가 끝난 뒤에 본다.
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise<void>((resolve) => term.write("", resolve));
+      expect(term.options.scrollback).toBe(10_000);
       expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe("copy me");
 
       const onData = vi.fn();

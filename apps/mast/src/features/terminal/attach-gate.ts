@@ -13,7 +13,7 @@ import type { Frame } from "./frame";
 
 export interface GateResult {
   /** ack 은 write 완료 콜백에서 집계한다. */
-  deliver: Uint8Array[];
+  deliver: Frame[];
   /** 폐기됐지만 수신은 했으므로 즉시 ack 집계해야 하는 바이트 수. */
   discardedBytes: number;
 }
@@ -53,6 +53,6 @@ export class AttachGate {
     if (frame.offset < (this.endOffset as number)) {
       return { deliver: [], discardedBytes: frame.bytes.byteLength };
     }
-    return { deliver: [frame.bytes], discardedBytes: 0 };
+    return { deliver: [frame], discardedBytes: 0 };
   }
 }

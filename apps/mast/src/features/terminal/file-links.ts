@@ -2,6 +2,7 @@
 // 인식은 순수 문자열 처리만 한다 — hover 와 출력 경로에서는 FS·IPC·Git 을 부르지 않는다.
 import type { IBuffer, ILink, ILinkProvider, Terminal } from "@xterm/xterm";
 import { presentTerminalPath } from "../../infrastructure/backend";
+import { historyRange } from "../../shared/history-rows";
 import { IS_MAC } from "../../shared/platform";
 import { isPowerShellMode } from "../../shared/windows-shell";
 import type { SessionId } from "../../shared/types";
@@ -256,14 +257,21 @@ function describeOpenError(err: unknown): string {
   return `Command failed: ${String(err)}`;
 }
 
+type Activate = (event: MouseEvent, path: string) => void;
+
 /** 터미널 한 개의 파일 경로 링크 제공자. 활성화 1회는 `presentTerminalPath` 1회다. */
 export function createFileLinkProvider(
   term: Terminal,
   session: SessionId,
   onError: (message: string) => void,
   mac = IS_MAC,
-): ILinkProvider {
+): ILinkProvider & { activate: Activate } {
+  const activate: Activate = (event, path) => {
+    if (!shouldOpenFile(term.modes.mouseTrackingMode, event, mac)) return;
+    void presentTerminalPath(session, path).catch((err: unknown) => onError(describeOpenError(err)));
+  };
   return {
+    activate,
     provideLinks(y, callback) {
       // PowerShell 모드의 경로는 WSL 파일이 아니라서 열기 IPC 가 거부한다. 링크를 만들지 않는다.
       const logical = isPowerShellMode() ? null : readLogicalLine(term.buffer.active, y);
@@ -277,7 +285,6 @@ export function createFileLinkProvider(
         const last = logical.cells[logical.cellOf[candidate.end - 1]];
         // 이 행에 걸친 링크만 돌려준다. 여러 행에 걸친 링크는 각 행에서 같은 범위로 나온다.
         if (first.row > y || last.row < y) continue;
-        const path = candidate.path;
         links.push({
           // 범위의 끝은 1-based 로 포함한다. 넓은 글자는 두 칸을 모두 덮는다.
           range: {
@@ -285,13 +292,65 @@ export function createFileLinkProvider(
             end: { x: last.x + last.width, y: last.row },
           },
           text: logical.text.slice(candidate.start, candidate.end),
-          activate: (event: MouseEvent) => {
-            if (!shouldOpenFile(term.modes.mouseTrackingMode, event, mac)) return;
-            void presentTerminalPath(session, path).catch((err: unknown) => onError(describeOpenError(err)));
-          },
+          activate: event => activate(event, candidate.path),
         });
       }
       callback(links.length > 0 ? links : undefined);
     },
+  };
+}
+
+// 앞뒤 페이지에서 잘린 논리 줄은 부분 경로를 열지 않는다.
+function historyLinks(row: Element, openUrl: Activate, openFile: Activate) {
+  let first = row;
+  while (!first.className && first.previousElementSibling) first = first.previousElementSibling;
+  if (!first.className && first.getAttribute("data-row") !== "0") return [];
+  let text = "";
+  for (let el = first; ; ) {
+    text += el.textContent;
+    if (text.length > MAX_LINE_BYTES || !el.nextElementSibling) return [];
+    el = el.nextElementSibling;
+    if (el.className) break;
+  }
+  if (new TextEncoder().encode(text).length > MAX_LINE_BYTES) return [];
+  const links = isPowerShellMode() ? [] : findPathCandidates(text).map(c => ({ ...c, open: openFile }));
+  for (const m of text.matchAll(/https?:\/\/[^\s"'<>!*(){}|\\^\x60]*[^\s"':,.!?{}|\\^~[\]()<>\x60]/gi)) {
+    links.push({ path: m[0], start: m.index, end: m.index + m[0].length, open: openUrl });
+  }
+  if (links.length > MAX_CANDIDATES) return [];
+  return links.map(({ start, end, path, open }) => ({ range: historyRange(first, start, end - start)!, path, open }));
+}
+
+// 마우스가 있는 행만 읽고 DOM은 그대로 둔다. 링크로 글자를 감싸면 검색·복사 선택이 끊어진다.
+export function bindHistoryLinks(view: HTMLElement, openUrl: Activate, openFile: Activate): void {
+  let current: Element | undefined;
+  let links: ReturnType<typeof historyLinks> = [];
+  const at = (event: MouseEvent) => {
+    const row = (event.target as Element).closest("[data-row]");
+    if (!row) return;
+    if (row !== current || links[0]?.range.collapsed) {
+      current = row;
+      links = historyLinks(row, openUrl, openFile);
+    }
+    const { clientX: x, clientY: y } = event;
+    for (const link of links) {
+      for (const rect of link.range.getClientRects()) {
+        if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) return link;
+      }
+    }
+  };
+  // 검색 결과를 클릭할 때는 이미 선택이 있다. 이번에 드래그한 경우만 제외한다.
+  let dragging = false;
+  view.addEventListener("mousedown", () => { dragging = false; });
+  view.onmousemove = event => {
+    if (event.buttons) dragging = true;
+    const title = event.buttons ? "" : at(event)?.path ?? "";
+    if (view.title === title) return;
+    view.title = title;
+    view.style.cursor = title ? "pointer" : "";
+  };
+  view.onclick = event => {
+    const link = !dragging && at(event);
+    if (link) link.open(event, link.path);
   };
 }

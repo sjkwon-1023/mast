@@ -1,28 +1,11 @@
-// 기록 뷰 — 셸이 끝난 터미널 탭의 마지막 화면 (ADR-0018).
-//
-// 그리는 재료는 백엔드가 exit 시점에 디스크로 옮긴 raw 바이트다(DEC 모드
-// preamble + replay 스냅샷). 그래서 여기에는 세션에 붙는 배선이 **하나도** 없다:
-// 채널도, ack 도, resize 커맨드도, stdin 도 없다. 파일 한 번 읽고 xterm 에 쓰면
-// 끝이고, `disableStdin` 으로 입력 경로 자체를 막는다.
-//
-// 수명은 뷰어의 것이다 (features/viewers/viewer-view.ts 의 TerminalRecordKind): 활성 탭일 때만
-// 마운트되고 배경 탭이 되면 내려간다. 다시 보일 때 파일을 한 번 더 읽는 비용이
-// 죽은 xterm 을 계속 들고 있는 비용보다 싸다.
-//
-// 글꼴·테마·줌은 **터미널 표면의 것을 그대로 쓴다** (terminal/settings의 모듈 상태와
-// 줌 레지스트리) — 기록은 터미널 화면의 연장이라 같은 `Ctrl+=`/`Ctrl+-`/`Ctrl+0`
-// 한 스텝에 같이 움직여야 한다. 뷰어 글꼴(features/viewers/viewer-font.ts) 쪽이 아닌 이유가 그것
-// 이다: 같은 pane 에서 살아 있는 셸과 그 셸의 마지막 화면이 다른 크기로 보이면
-// 안 된다.
-//
-// 리사이즈는 **자체 ResizeObserver** 로 받는다 (뷰어 관례 — features/viewers/text/view.ts 와 같다).
-// pane 의 observer 는 표시 중인 터미널 뷰의 fit 만 부른다.
-
+// 셸이 끝난 탭을 표시할 때만 마운트한다. 마지막 화면은 기존 기록에서 복원하고,
+// 같은 앱 실행 중에는 그보다 오래된 출력도 임시 파일에서 읽는다.
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 
-import { readTabRecord } from "../../../infrastructure/backend";
+import { TerminalHistory } from "../../terminal/history";
+import { readHistoryPage, readTabRecord } from "../../../infrastructure/backend";
 import {
   copyTerminalSelection,
   isCopySelectionKey,
@@ -47,13 +30,13 @@ export const EMPTY_RECORD_NOTICE = "no screen was recorded for this tab\r\n";
  *  자리에 U+FFFD 가 박힌 채 xterm 에 들어간다. */
 export function writeRecord(
   term: { write(data: Uint8Array | string): void },
-  body: ArrayBuffer,
+  body: Uint8Array,
 ): void {
   if (body.byteLength === 0) {
     term.write(EMPTY_RECORD_NOTICE);
     return;
   }
-  term.write(new Uint8Array(body));
+  term.write(body);
 }
 
 export class RecordView implements ViewerView, TerminalFontTarget {
@@ -61,10 +44,11 @@ export class RecordView implements ViewerView, TerminalFontTarget {
   private readonly term: Terminal;
   private readonly fitAddon: FitAddon;
   private readonly resizeObserver: ResizeObserver;
+  private history?: TerminalHistory;
   private disposed = false;
   private fitScheduled = false;
 
-  constructor(parent: HTMLElement, tab: TabId) {
+  constructor(parent: HTMLElement, tab: TabId, showError: (message: string) => void = console.error) {
     this.root = document.createElement("div");
     this.root.className = "term-host";
     parent.appendChild(this.root);
@@ -92,6 +76,10 @@ export class RecordView implements ViewerView, TerminalFontTarget {
     // 조용히 죽으면 안 된다. 판정·동작은 터미널 뷰와 공유한다 (shared/keys.ts 정본 표).
     this.term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== "keydown") return true;
+      if (this.history?.handleKey(ev)) {
+        ev.preventDefault();
+        return false;
+      }
       if (!isCopySelectionKey(ev, this.term.hasSelection())) return true;
       ev.preventDefault();
       void copyTerminalSelection(this.term);
@@ -103,22 +91,18 @@ export class RecordView implements ViewerView, TerminalFontTarget {
     // 줌 대상 등록 — 해제는 dispose 가 짝으로 맡는다.
     registerTerminalFontTarget(this);
 
-    // 마운트당 1회 읽기. 실패해도 탭은 유지한다 — 배너(pane-view)가 code·시각으로
-    // "셸이 끝났다"는 사실을 이미 말하고 있고, 화면만 비게 된다.
-    // text/view의 loadToken 같은 세대 가드는 없다: 여기서 읽기를 시작하는 곳은
-    // 생성자 하나뿐이고(`update()` 는 영구 no-op) 기록은 마운트된 동안 바뀌지
-    // 않으므로 경합할 둘째 로드가 존재하지 않는다. disposed 하나면 충분하다.
     void readTabRecord(tab).then(
-      (body) => {
+      ({ body, paged }) => {
         if (this.disposed) return;
+        if (paged) {
+          this.history = new TerminalHistory(this.term, this.root, at => readHistoryPage({ tab }, at), showError);
+        } else {
+          // 재실행 후에는 마지막 1 MiB만 남으므로 그 안에서 최대 1만 행까지 읽는다.
+          this.term.options.scrollback = 10_000;
+        }
         writeRecord(this.term, body);
       },
-      // 거절 핸들러는 `.catch` 가 아니라 `then` 의 둘째 인자다 — `.catch` 로 두면
-      // writeRecord 가 동기로 던진 렌더 실패까지 이 메시지로 찍혀 현장 진단이
-      // 백엔드 읽기를 보게 된다.
-      (err: unknown) => {
-        console.error("read_tab_record failed", tab, err);
-      },
+      (err: unknown) => { if (!this.disposed) showError("Cannot read tab record: " + String(err)); },
     );
   }
 
@@ -128,6 +112,7 @@ export class RecordView implements ViewerView, TerminalFontTarget {
   setFontSize(size: number): void {
     if (this.disposed) return;
     this.term.options.fontSize = size;
+    this.history?.font();
     this.scheduleFit();
   }
 
@@ -149,6 +134,7 @@ export class RecordView implements ViewerView, TerminalFontTarget {
     this.disposed = true;
     unregisterTerminalFontTarget(this);
     this.resizeObserver.disconnect();
+    this.history?.close();
     this.term.dispose();
     this.root.remove();
   }

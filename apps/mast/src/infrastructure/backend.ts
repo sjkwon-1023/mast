@@ -1,3 +1,4 @@
+import type { HistoryPage } from "../shared/history";
 // Tauri 백엔드 커맨드·이벤트 계약 래퍼.
 // 커맨드 인자 키는 Tauri v2 기본 규칙(JS camelCase → Rust snake_case)을 따른다.
 // write_stdin/send_raw/resize/ack_output/get_stats 는 spike 글루에서 옮겨 와
@@ -48,8 +49,7 @@ export function getState(): Promise<StateSnapshot> {
 
 /** 기존 PTY 세션에 attach 한다. **호출 전에 onOutput 채널의 onmessage 를 먼저
  *  걸어야 한다** (채널 먼저·reattach 나중 — 코어 session.rs reattach 계약).
- *  응답은 raw body `[u64 LE end_offset][u8 first_attach][replay bytes]` —
- *  features/terminal/frame.ts 의 parseAttachBody(ATTACH_HEADER_BYTES=9)가 정본이다. */
+ *  응답과 채널의 바이트·행 좌표는 features/terminal/frame.ts에서 읽는다. */
 export function attachTerminal(
   session: SessionId,
   onOutput: Channel<OutputChunk>,
@@ -64,12 +64,16 @@ export function detachTerminal(session: SessionId): Promise<void> {
   return invoke<void>("detach_terminal", { session });
 }
 
-/** 셸이 끝난 탭의 마지막 화면 기록을 읽는다 (ADR-0018). 응답은 attachTerminal ·
- *  fsReadChunk 와 같은 raw body — 기록 파일의 바이트 그대로이고, 파일이 없으면
- *  **빈 버퍼**다 (에러가 아니다: 기록이 지워졌거나 아무 것도 출력하지 않은 셸의
- *  정상 경로다). */
-export function readTabRecord(tab: TabId): Promise<ArrayBuffer> {
-  return invoke<ArrayBuffer>("read_tab_record", { tab });
+export function readHistoryPage(
+  source: { session: SessionId } | { tab: TabId }, at: number,
+): Promise<HistoryPage | null> {
+  return invoke("read_history_page", { source, at });
+}
+
+/** 마지막 한 바이트는 파일 페이지 유무다. 기록 본문은 복사하지 않는다. */
+export async function readTabRecord(tab: TabId): Promise<{ body: Uint8Array; paged: boolean }> {
+  const bytes = new Uint8Array(await invoke<ArrayBuffer>("read_tab_record", { tab }));
+  return { body: bytes.subarray(0, -1), paged: bytes[bytes.length - 1] === 1 };
 }
 
 /** 시작 표식이 오지 않은 탭에 셸을 다시 띄운다 (pane 배너의 Retry). 실패는

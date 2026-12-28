@@ -16,7 +16,7 @@ struct Captured {
 }
 struct Sink(Arc<Mutex<Captured>>);
 impl SessionSink for Sink {
-    fn on_output(&self, _offset: u64, bytes: &[u8]) -> Delivery {
+    fn on_output(&self, _offset: u64, _history_end: u64, bytes: &[u8]) -> Delivery {
         self.0.lock().unwrap().bytes.extend_from_slice(bytes);
         Delivery::Dropped
     }

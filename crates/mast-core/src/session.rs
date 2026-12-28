@@ -6,17 +6,11 @@
 //!
 //! 세션마다 리더 스레드 하나가 PTY 출력을 chunk 단위로 읽어 다음 순서로 처리한다.
 //!
-//! 1. `OscScanner::feed` 로 제어 시퀀스를 감지하고(passthrough — 원본 바이트는
-//!    그대로 흘러간다) **OSC 이벤트만** `sink.on_osc` 로 전달한다 (lock 밖).
-//!    DEC private mode·리셋은 OSC 가 아니므로 세션이 소비한다 — sink 로도 가지
-//!    않고 OSC 계정에도 잡히지 않는다 ([`PtySession::reattach`] 의 preamble).
-//! 2. 상태 lock **안**에서 OSC 계정 → 모드 추적 갱신 → `offset = bytes_out`
-//!    캡처 → `replay.push` → `flow.on_sent(n)` → `bytes_out += n` 까지 끝낸다.
-//!    모드 맵과 replay 가 같은 lock 에서 확정되므로 둘은 chunk 단위로 정합하고,
-//!    offset·replay·flow 계정도 한 lock 에서 일관되게 확정된다.
-//! 3. lock 을 놓은 **뒤** `sink.on_output(offset, chunk)` 를 호출한다 — 콜백이
-//!    `ack()` 등을 재진입 호출해도 안전하다. `Dropped` 반환 시 lock 재취득 후
-//!    `flow.on_acked(n)` 보상 롤백 (순서 근거는 리더 루프 주석 참조).
+//! 1. history를 잠가 OSC와 페이지를 처리한다. 파일 작업 중에도 입력과 ack는 계속된다.
+//! 2. inner를 잠가 모드, replay, 파일 행 수, 바이트 위치, flow를 같은 chunk로 확정한다.
+//!    종료도 같은 순서로 잠근다. 화면과 파일이 서로 다른 출력에서 끊기지 않는다.
+//! 3. 두 잠금을 풀고 OSC 이벤트를 먼저 보낸 뒤 원본 바이트를 전달한다.
+//!    콜백은 ack 등을 다시 호출할 수 있다. 전달이 끊겼으면 flow 계정을 되돌린다.
 //!
 //! flow control 이 Pause 상태이면 전달만 멈추는 게 아니라 **PTY read 자체를
 //! 중단**(condvar 대기)해 OS 파이프에 backpressure 를 넘긴다.
@@ -62,6 +56,7 @@ use portable_pty::{
 use portable_pty::ChildKiller;
 
 use crate::flow::{FlowAction, FlowControl};
+use crate::history::{Archive, History, HistoryPage};
 use crate::osc::{OscEvent, OscScanner};
 use crate::replay::ReplayBuffer;
 
@@ -134,7 +129,8 @@ pub trait SessionSink: Send + Sync + 'static {
     /// 이 low_water 를 웃돌면 롤백 후에도 paused 가 남는다. 두 경우 모두
     /// `reset_flow()`(detach 시점 자동 치유)·`reattach()`(flow reset
     /// 포함) 또는 `kill()` 이 회복 경로다.
-    fn on_output(&self, offset: u64, bytes: &[u8]) -> Delivery;
+    /// history_end는 이 chunk를 파싱한 뒤 화면 위로 밀려난 행 수다.
+    fn on_output(&self, offset: u64, history_end: u64, bytes: &[u8]) -> Delivery;
     /// 감지된 OSC 이벤트. 같은 chunk 의 `on_output` 보다 먼저 호출된다.
     fn on_osc(&self, event: &OscEvent);
     /// 프로세스 종료. 자연 종료·kill 어느 쪽이든 세션당 정확히 1회 호출된다.
@@ -241,6 +237,8 @@ pub enum LeaseRenewal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screen {
     pub end_offset: u64,
+    /// end_offset까지 처리했을 때 화면 위로 밀려난 행 수다.
+    pub history_end: u64,
     pub reset: bool,
     pub cols: u16,
     pub rows: u16,
@@ -250,6 +248,11 @@ pub struct Screen {
 
 /// 리더 스레드와 세션 핸들이 공유하는 상태.
 struct Shared {
+    // 파일 작업 중에도 입력·ack·재접속은 inner만 사용한다.
+    history: Mutex<History>,
+    // waiter가 history와 inner를 모두 잡고 내린다. 읽을 때는 두 잠금 중 하나면 된다.
+    alive: AtomicBool,
+    size: AtomicU32,
     inner: Mutex<Inner>,
     /// paused → resume/kill 전환을 리더 스레드에 알리는 신호.
     cond: Condvar,
@@ -263,11 +266,9 @@ struct Inner {
     /// 필요해 `BTreeMap` 을 쓴다 — preamble 바이트열이 재현 가능해진다.
     dec_modes: BTreeMap<u16, bool>,
     bytes_out: u64,
+    history_end: u64,
     osc_count: u64,
     last_osc: Option<String>,
-    /// waiter 스레드가 프로세스 종료를 관측(`child.wait()` 반환)하면 false 로
-    /// 내린다.
-    alive: bool,
     /// `kill()` 또는 waiter(자식 종료 관측)가 올린다 — 리더 스레드는 이를 보면
     /// 즉시 루프를 빠져나간다.
     killed: bool,
@@ -325,12 +326,6 @@ pub struct PtySession {
     /// waiter 스레드가 `Child` 본체(wait 용)를 가져가므로 kill 신호는 분리된 killer 로 보낸다.
     #[cfg(not(target_os = "macos"))]
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    /// 현재 PTY 창 크기 (`cols << 16 | rows`). [`screen_since`](Self::screen_since)
-    /// 의 소비자는 데스크톱과 같은 크기의 터미널을 만들어야 하는데 PTY master 에는
-    /// 크기를 되묻는 경로가 없어 세션이 기억한다. `inner` 와 겹치지 않는 별도
-    /// Atomic 인 것은 이 파일에 없던 lock 순서 규약(`inner` ↔ `master`)을 새로
-    /// 만들지 않기 위해서다.
-    size: AtomicU32,
     /// 크기 소유권 (데스크톱 vs 모바일). `size` 와 달리 판정과 전환이 원자적이어야
     /// 해서 Mutex 다 — lock 순서는 [`SizeState`] rustdoc 참조.
     size_state: Mutex<SizeState>,
@@ -383,14 +378,17 @@ impl PtySession {
         let writer = master.take_writer()?;
 
         let shared = Arc::new(Shared {
+            history: Mutex::new(History::default()),
+            alive: AtomicBool::new(true),
+            size: AtomicU32::new(pack_size(spec.cols, spec.rows)),
             inner: Mutex::new(Inner {
                 flow: FlowControl::new(opts.high_water, opts.low_water),
                 replay: ReplayBuffer::new(opts.replay_cap),
                 dec_modes: BTreeMap::new(),
                 bytes_out: 0,
+                history_end: 0,
                 osc_count: 0,
                 last_osc: None,
-                alive: true,
                 killed: false,
                 startup_seen: false,
             }),
@@ -462,7 +460,6 @@ impl PtySession {
             master,
             #[cfg(not(target_os = "macos"))]
             killer: Mutex::new(killer),
-            size: AtomicU32::new(pack_size(spec.cols, spec.rows)),
             // 스폰 크기가 첫 데스크톱 크기다 — 데스크톱 pane 이 attach 하며 곧 실제
             // pane 크기로 덮어쓰지만, 그 전에 폰이 소유를 주장해도 복원할 값이 있다.
             size_state: Mutex::new(SizeState {
@@ -553,7 +550,9 @@ impl PtySession {
         drop(state);
         // guard 를 놓기 전에 기록한다 — 잠금 밖에서 순차로 쓰면 동시에 온 두 resize 가
         // PTY 와 이 기록에 서로 다른 순서로 들어가, 실제 크기와 다른 값이 굳는 창이 있다.
-        self.size.store(pack_size(cols, rows), Ordering::Relaxed);
+        self.shared
+            .size
+            .store(pack_size(cols, rows), Ordering::Relaxed);
         Ok(())
     }
 
@@ -576,7 +575,9 @@ impl PtySession {
         self.apply_master_resize(&**master, cols, rows)?;
         state.mobile_until = Some(Instant::now() + lease);
         drop(state);
-        self.size.store(pack_size(cols, rows), Ordering::Relaxed);
+        self.shared
+            .size
+            .store(pack_size(cols, rows), Ordering::Relaxed);
         Ok(())
     }
 
@@ -607,7 +608,9 @@ impl PtySession {
         self.apply_master_resize(&**master, cols, rows)?;
         state.mobile_until = None;
         drop(state);
-        self.size.store(pack_size(cols, rows), Ordering::Relaxed);
+        self.shared
+            .size
+            .store(pack_size(cols, rows), Ordering::Relaxed);
         Ok(())
     }
 
@@ -645,7 +648,9 @@ impl PtySession {
         }
         state.mobile_until = None;
         drop(state);
-        self.size.store(pack_size(cols, rows), Ordering::Relaxed);
+        self.shared
+            .size
+            .store(pack_size(cols, rows), Ordering::Relaxed);
         LeaseRenewal::Lapsed { cols, rows }
     }
 
@@ -660,10 +665,20 @@ impl PtySession {
         }
     }
 
+    /// 음수는 화면 바로 위에서 세며 0은 남아 있는 가장 오래된 행이다.
+    pub fn history_page(&self, at: i64) -> std::io::Result<Option<HistoryPage>> {
+        self.shared.history.lock().unwrap().page(at)
+    }
+
+    /// 종료 후 호출한다. 탭이 남아 있는 동안 기록 뷰가 파일을 이어받는다.
+    pub fn finish_history(&self) -> std::io::Result<Option<Archive>> {
+        self.shared.history.lock().unwrap().finish()
+    }
+
     /// 현재 PTY 크기 `(cols, rows)` — 화면 바이트를 만들지 않는 값싼 조회다
     /// ([`screen_since`](Self::screen_since) 는 스냅샷까지 만든다).
     pub fn size(&self) -> (u16, u16) {
-        unpack_size(self.size.load(Ordering::Relaxed))
+        unpack_size(self.shared.size.load(Ordering::Relaxed))
     }
 
     /// 필요할 때 조회하는 CLI 메타데이터이며 영속 식별자가 아니다. 닫힌 PTY 에는 없다.
@@ -707,7 +722,7 @@ impl PtySession {
     /// paused 로 대기 중이던 리더를 깨운다. (flow 리셋만 필요한 detach 치유는
     /// [`reset_flow`](Self::reset_flow) — 스냅샷 없는 하위 경로.)
     ///
-    /// 반환 `(end_offset, bytes)`: `bytes` 는 **모드 preamble + replay 스냅샷**이다.
+    /// 반환 `(end_offset, history_end, bytes)`: `bytes` 는 **모드 preamble + replay 스냅샷**이다.
     /// preamble 은 **추적 중인** DEC private mode 를 새 터미널에 다시 세우는
     /// `ESC [ ? <mode> h|l` 들이고(모드 번호 오름차순), 그 뒤에 replay buffer 의
     /// 최근 출력이 이어진다. 관측한 모드가 전부 추적되는 것은 아니다 —
@@ -734,18 +749,18 @@ impl PtySession {
     ///   폐기하되, **폐기분 포함 받은 전량을 ack** 한다 — "받은 만큼 ack" 단일
     ///   규칙이라야 어떤 인터리빙에서도 flow 계정이 맞고, 계정이 리셋된 에폭에
     ///   대한 초과 ack 은 saturating 으로 무해하다 (`FlowControl::reset` 참조).
-    pub fn reattach(&self) -> (u64, Vec<u8>) {
-        let (end_offset, bytes) = {
+    pub fn reattach(&self) -> (u64, u64, Vec<u8>) {
+        let snapshot = {
             let mut inner = self.shared.inner.lock().unwrap();
             inner.flow.reset();
             let mut bytes = dec_mode_preamble(&inner.dec_modes);
             let mut snapshot = inner.replay.snapshot();
             bytes.append(&mut snapshot);
-            (inner.bytes_out, bytes)
+            (inner.bytes_out, inner.history_end, bytes)
         };
         // lock 을 놓은 뒤 notify — paused 로 대기하던 리더가 즉시 재개된다.
         self.shared.cond.notify_all();
-        (end_offset, bytes)
+        snapshot
     }
 
     /// 종료된 세션의 **마지막 화면 재료를 떠내고 replay 를 비운다** — 끝난 탭을
@@ -764,19 +779,11 @@ impl PtySession {
     /// "남길 화면이 없다"로 읽고 기록 파일을 지운다(ADR-0018 수명 규칙). 그래서
     /// 스냅샷이 비면 preamble 도 버린다.
     ///
-    /// # 리더 tail 경합
-    ///
-    /// waiter 가 `alive` 를 내린 뒤 `on_exit` 를 부르는 동안 리더 스레드는 아직
-    /// 마지막 chunk 를 `replay.push` 하는 중일 수 있다. 그 chunk 는 기록에 담기지
-    /// 않아 기록이 attach 화면보다 tail 하나만큼 짧을 수 있다 —
-    /// [`waiter_loop`] 가 이미 받아들인 tail 유실(killed 지시와 잔여 read 사이의
-    /// 경합)과는 별개의 창이다.
-    ///
-    /// flow 를 리셋하지도, 리더를 깨우지도 않는다 — 죽은 세션에는 깨울 리더도
-    /// 되돌릴 backpressure 도 없다.
+    /// 종료 시 이미 처리 중인 chunk는 파일과 replay에 함께 확정한다.
+    /// 아직 파이프에서 읽지 못한 끝부분은 남지 않을 수 있다.
     pub fn take_record(&self) -> Option<Vec<u8>> {
         let mut inner = self.shared.inner.lock().unwrap();
-        if inner.alive {
+        if self.shared.alive.load(Ordering::Relaxed) {
             return None;
         }
         let mut snapshot = inner.replay.snapshot();
@@ -842,6 +849,7 @@ impl PtySession {
         };
         Screen {
             end_offset,
+            history_end: inner.history_end,
             reset,
             cols,
             rows,
@@ -859,7 +867,7 @@ impl PtySession {
             paused: inner.flow.is_paused(),
             osc_count: inner.osc_count,
             last_osc: inner.last_osc.clone(),
-            alive: inner.alive,
+            alive: self.shared.alive.load(Ordering::Relaxed),
             replay_bytes: inner.replay.len(),
         }
     }
@@ -953,51 +961,37 @@ fn reader_loop(mut reader: Box<dyn Read + Send>, sink: Arc<dyn SessionSink>, sha
         };
         let chunk = &buf[..n];
 
-        // 계약 순서: feed → on_osc(lock 밖) → [lock 안: osc 계정 → 모드 추적 →
-        // offset 캡처 → replay.push → flow.on_sent → bytes_out += n] →
-        // on_output(lock 밖).
-        let events = scanner.feed(chunk);
-        // 모드·리셋은 세션이 **소비**한다 — OSC 가 아니라서 sink 로도, osc 계정
-        // 으로도 가지 않는다 (모듈 rustdoc 1단계).
-        let (mode_events, osc_events): (Vec<OscEvent>, Vec<OscEvent>) =
-            events.into_iter().partition(|event| {
-                matches!(
-                    event,
-                    OscEvent::DecPrivateMode { .. } | OscEvent::TerminalReset { .. }
-                )
-            });
-        // 표식 반영이 sink 콜백보다 앞서는 이유는 `Inner::startup_seen` 주석에 있다.
-        if osc_events.contains(&OscEvent::Osc777Started) {
-            let mut inner = shared.inner.lock().unwrap();
-            if !inner.startup_seen {
-                inner.startup_seen = true;
-                drop(inner);
-                shared.cond.notify_all();
-            }
+        let mut history = shared.history.lock().unwrap();
+        if !shared.alive.load(Ordering::Relaxed) {
+            break;
         }
-        for event in &osc_events {
-            sink.on_osc(event);
-        }
+        let size = unpack_size(shared.size.load(Ordering::Relaxed));
+        let seed = || shared.inner.lock().unwrap().replay.snapshot();
+        let (mut events, history_end) = history.record(chunk, size, &mut scanner, seed);
         let offset = {
             let mut inner = shared.inner.lock().unwrap();
-            inner.osc_count += osc_events.len() as u64;
-            if let Some(event) = osc_events.last() {
+            events.retain(|event| !apply_mode_event(&mut inner.dec_modes, event));
+            if !inner.startup_seen && events.contains(&OscEvent::Osc777Started) {
+                inner.startup_seen = true;
+                shared.cond.notify_all();
+            }
+            inner.osc_count += events.len() as u64;
+            if let Some(event) = events.last() {
                 inner.last_osc = Some(summarize_osc(event));
             }
-            for event in &mode_events {
-                apply_mode_event(&mut inner.dec_modes, event);
-            }
-            // 이 chunk 의 시작 오프셋 — bytes_out 가산 전에 캡처해야 한다.
             let offset = inner.bytes_out;
             inner.replay.push(chunk);
-            // Pause 지시는 다음 루프 상단의 is_paused 검사로 집행되므로
-            // 반환 액션에 별도 분기가 필요 없다.
             let _ = inner.flow.on_sent(n);
             inner.bytes_out += n as u64;
+            inner.history_end = history_end;
             offset
         };
+        drop(history);
+        for event in &events {
+            sink.on_osc(event);
+        }
         // sink 콜백은 lock 밖에서 — 콜백이 ack() 등을 재진입 호출해도 안전하다.
-        if sink.on_output(offset, chunk) == Delivery::Dropped {
+        if sink.on_output(offset, history_end, chunk) == Delivery::Dropped {
             // 전달되지 않은 chunk 는 flow 계정을 보상 롤백해 미전달 바이트로
             // 계상한다 (detach 모드 — 잔여 pending 에 따라 paused 휴면이 남을 수
             // 있으며 회복은 reattach/kill, trait 문서 참조). on_sent 를 on_output
@@ -1044,8 +1038,9 @@ fn waiter_loop(
     // 전송됐으므로 곧 반환된다. wait 실패 시 code 는 알 수 없음(None).
     let code = child.wait().ok().map(|status| status.exit_code());
     {
+        let _history = shared.history.lock().unwrap();
         let mut inner = shared.inner.lock().unwrap();
-        inner.alive = false;
+        shared.alive.store(false, Ordering::Relaxed);
         inner.killed = true;
     }
     shared.cond.notify_all();
@@ -1117,9 +1112,8 @@ fn summarize_osc(event: &OscEvent) -> String {
     }
 }
 
-/// 모드 이벤트를 추적 맵에 반영한다. **정책은 여기 있고 스캐너에는 없다** —
-/// 스캐너는 바이트를 알아볼 뿐이고, 무엇을 기억해 둘지는 세션의 판단이다.
-fn apply_mode_event(modes: &mut BTreeMap<u16, bool>, event: &OscEvent) {
+/// 모드와 리셋은 세션이 소비한다. 나머지 이벤트만 OSC 콜백으로 보낸다.
+fn apply_mode_event(modes: &mut BTreeMap<u16, bool>, event: &OscEvent) -> bool {
     match event {
         OscEvent::DecPrivateMode {
             modes: touched,
@@ -1148,9 +1142,9 @@ fn apply_mode_event(modes: &mut BTreeMap<u16, bool>, event: &OscEvent) {
                 modes.clear();
             }
         }
-        // 나머지는 이 함수의 호출자가 걸러 낸다 (리더 루프의 partition).
-        _ => {}
+        _ => return false,
     }
+    true
 }
 
 /// 재-attach 때 새 터미널에 모드를 다시 세우는 바이트열. 모드 번호 오름차순이라
@@ -1181,9 +1175,9 @@ struct ManagedSink {
     stopping: Arc<AtomicBool>,
 }
 impl SessionSink for ManagedSink {
-    fn on_output(&self, offset: u64, bytes: &[u8]) -> Delivery {
+    fn on_output(&self, offset: u64, history_end: u64, bytes: &[u8]) -> Delivery {
         if self.stopping.load(Ordering::Acquire) { Delivery::Dropped }
-        else { self.sink.on_output(offset, bytes) }
+        else { self.sink.on_output(offset, history_end, bytes) }
     }
     fn on_osc(&self, event: &OscEvent) {
         if !self.stopping.load(Ordering::Acquire) { self.sink.on_osc(event); }
@@ -1541,7 +1535,7 @@ mod tests {
         struct NullSink;
 
         impl SessionSink for NullSink {
-            fn on_output(&self, _offset: u64, _bytes: &[u8]) -> Delivery {
+            fn on_output(&self, _offset: u64, _history_end: u64, _bytes: &[u8]) -> Delivery {
                 Delivery::Delivered
             }
             fn on_osc(&self, _event: &OscEvent) {}
@@ -1618,7 +1612,7 @@ mod tests {
         struct NullSink;
 
         impl SessionSink for NullSink {
-            fn on_output(&self, _offset: u64, _bytes: &[u8]) -> Delivery {
+            fn on_output(&self, _offset: u64, _history_end: u64, _bytes: &[u8]) -> Delivery {
                 Delivery::Delivered
             }
             fn on_osc(&self, _event: &OscEvent) {}

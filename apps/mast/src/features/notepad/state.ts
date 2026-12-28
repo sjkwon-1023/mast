@@ -516,6 +516,25 @@ export function createNotepadState(deps: NotepadDeps = {}): NotepadState {
     if (isClean()) removeOwnedBackup();
   }
 
+  function resetSession(): void {
+    // 폐기 뒤에 도착하는 읽기와 쓰기 응답은 이전 세대에만 속한다.
+    generation += 1;
+    readSeq += 1;
+    clearTimer();
+    inFlight = null;
+    unresolved = null;
+    failed = false;
+    retry = true;
+    blocked = false;
+    running = null;
+    open = false;
+    scope = null;
+    text = "";
+    base = "";
+    error = null;
+    knownInFlight.clear();
+  }
+
   const api: NotepadState = {
     async open(next) {
       await openScope(next);
@@ -609,46 +628,14 @@ export function createNotepadState(deps: NotepadDeps = {}): NotepadState {
       if (readMatches) closedReads.add(workspace);
       if (!sessionMatches && !backupMatches) return;
 
-      // 진행 중 요청의 응답이 늦게 와도 폐기된 scope를 되살리지 않게 세대를 올린다.
-      generation += 1;
-      // 진행 중인 읽기는 폐기 뒤에 정착해도 세션을 다시 열지 않는다.
-      readSeq += 1;
-      clearTimer();
-      inFlight = null;
-      unresolved = null;
-      failed = false;
-      retry = true;
-      blocked = false;
-      running = null;
-      open = false;
-      scope = null;
-      text = "";
-      base = "";
-      error = null;
-      knownInFlight.clear();
+      resetSession();
       removeBackupDirect();
       notify();
     },
 
     dispose() {
-      const clean = isClean();
-      generation += 1;
-      // dispose 도 늦은 읽기가 세션을 되살리지 못하게 모든 읽기 토큰을 무효화한다.
-      readSeq += 1;
-      clearTimer();
-      if (clean) removeOwnedBackup();
-      inFlight = null;
-      unresolved = null;
-      failed = false;
-      retry = true;
-      blocked = false;
-      running = null;
-      open = false;
-      scope = null;
-      text = "";
-      base = "";
-      error = null;
-      knownInFlight.clear();
+      if (isClean()) removeOwnedBackup();
+      resetSession();
       notify();
     },
 
