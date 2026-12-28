@@ -137,6 +137,9 @@ jobs:
       - name: Notepad storage tests (x64 Windows, native)
         run: "cargo test -p mast-core --target x86_64-pc-windows-msvc notes::"
 
+      - name: Session shutdown test (x64 Windows, native)
+        run: cargo test -p mast-core --target x86_64-pc-windows-msvc --test soak_windows
+
       - name: Secure remote crate tests (x64 Windows, native)
         run: cargo test -p mast-remote --target x86_64-pc-windows-msvc
 
