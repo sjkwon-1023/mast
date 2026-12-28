@@ -29,6 +29,7 @@ export type SaveOutcome =
 /** 메모장 초안 sessionStorage 슬롯 — WebView 자동 리로드 안전망이다 (D03).
  *  부팅 배선이 뷰 모듈을 import하지 않고 미완료 백업 존재만 확인할 수 있게 여기 둔다. */
 export const NOTEPAD_DRAFT_KEY = "mast.notepadDraft";
+export const REVIEW_DRAFT_KEY = "mast.reviewDrafts.v1";
 
 /** `NOTEPAD_DRAFT_KEY` 한 슬롯의 스키마. scope별 맵을 만들지 않는다.
  *  base = 마지막으로 확인한 디스크 원문, text = 최신 수락 입력,

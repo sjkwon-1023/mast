@@ -477,6 +477,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             commands::confirm_dialog,
             git::git_status,
+            git::git_targets,
             git::git_diff,
             // 터미널 출력의 파일 경로 클릭 → 뷰어 표시 (main 웹뷰 전용 — restrict_browser_ipc).
             presentation::present_terminal_path,

@@ -440,6 +440,7 @@ describe("changes-viewer.json", () => {
       conflicted: false,
     });
     expect(changesViewerFixture.status.root).toBe("/home/user/code/project/main");
+    expect(changesViewerFixture.status.branch).toBe("main");
     expect(changesViewerFixture.request).toEqual<GitDiffRequest>({
       root: "/home/user/code/project/main",
       path: "new name.rs",

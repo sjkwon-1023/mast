@@ -43,6 +43,7 @@
 // 않는다 (편집 중 F2 는 편집을 다시 시작할 뿐이다).
 
 import { shortcutBadge, shortcutLabel } from "../../shared/keys";
+import { IS_MAC } from "../../shared/platform";
 import { confirmAction } from "../../infrastructure/confirm";
 import {
   dropBefore,
@@ -100,6 +101,7 @@ interface CardNodes {
   /** 이름 인라인 편집 입력 — 평시 hidden, F2 편집 중에만 name 과 자리를 바꾼다. */
   rename: HTMLInputElement;
   dot: HTMLSpanElement;
+  waiting: HTMLSpanElement;
   close: HTMLButtonElement;
   status: HTMLDivElement;
   path: HTMLDivElement;
@@ -120,6 +122,7 @@ function statusText(model: WorkspaceCardModel): string {
 }
 
 export class Sidebar {
+  private readonly inboxCount = document.createElement("span");
   private readonly cardsEl: HTMLDivElement;
   private readonly pairBtn: HTMLButtonElement;
   private readonly versionEl: HTMLSpanElement;
@@ -152,7 +155,21 @@ export class Sidebar {
     private readonly onError: (err: unknown) => void,
     /** 메모장 결합 — 없으면 메모 확인·정리를 하지 않는다 (기존 테스트·글루 호환). */
     private readonly notepad: NotepadCloseGuard | null = null,
+    onInbox?: () => void,
   ) {
+    if (onInbox) {
+      const inbox = document.createElement("button");
+      inbox.type = "button";
+      inbox.className = "sidebar-inbox";
+      inbox.title = IS_MAC ? "Input needed (⌘⇧I)" : "Input needed (Alt+Shift+I)";
+      inbox.setAttribute("aria-haspopup", "dialog");
+      inbox.innerHTML = '<svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2 13 6 5h12l4 8v6H2zM2 13h6l2 3h4l2-3h6"/></svg>Input needed';
+      this.inboxCount.className = "waiting-count";
+      this.inboxCount.textContent = "0";
+      inbox.append(this.inboxCount);
+      inbox.addEventListener("click", onInbox);
+      rootEl.append(inbox);
+    }
     this.cardsEl = document.createElement("div");
     this.cardsEl.className = "sidebar-cards";
 
@@ -218,6 +235,9 @@ export class Sidebar {
     const prev = this.lastCards;
     const plan = reconcilePlan(prev, model);
     if (plan === "skip") return;
+    const total = model.reduce((sum, card) => sum + card.waiting, 0);
+    setText(this.inboxCount, String(total));
+    this.inboxCount.classList.toggle("empty", total === 0);
     if (plan === "rebuild") {
       // 카드 노드가 통째로 갈리므로 편집 중이던 입력도 사라진다 — 상태만 정리해
       // 편집 가드가 사라진 노드를 가리키지 않게 한다 (파일 상단 편집 상태 가드).
@@ -360,7 +380,10 @@ export class Sidebar {
       void this.onClose(model.workspace);
     });
 
-    head.append(name, rename, dot, close);
+    const waiting = document.createElement("span");
+    waiting.className = "waiting-count";
+    waiting.title = "Tabs waiting for input";
+    head.append(name, rename, waiting, dot, close);
 
     // 상태는 항상 있으므로 이 줄은 감추지 않는다 (경로 줄과 달리 hidden 토글이
     // 없다).
@@ -372,7 +395,7 @@ export class Sidebar {
 
     el.append(head, status, path);
 
-    const nodes: CardNodes = { root: el, name, rename, dot, close, status, path, model };
+    const nodes: CardNodes = { root: el, name, rename, waiting, dot, close, status, path, model };
     this.applyCard(nodes, model);
 
     el.addEventListener("pointerdown", (ev) => this.onCardPointerDown(ev, nodes));
@@ -524,6 +547,8 @@ export class Sidebar {
     nodes.name.title = model.name; // 잘린 이름의 툴팁
 
     nodes.dot.hidden = !model.unread;
+    nodes.waiting.hidden = model.waiting === 0;
+    setText(nodes.waiting, model.waiting ? String(model.waiting) : "");
 
     const status = statusText(model);
     setText(nodes.status, status);

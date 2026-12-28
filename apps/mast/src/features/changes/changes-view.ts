@@ -1,12 +1,17 @@
 // Changes 탭의 읽기 전용 뷰. 상태 목록은 한 번 읽고, 사용자가 고른 항목의
-// 통합 diff만 별도로 읽는다. 선택·필터·스크롤은 이 마운트의 휘발 상태다.
+// 통합 diff만 별도로 읽는다. 탭을 떠날 때는 조회 대상과 리뷰만 남긴다.
 
 import { gitDiff, gitStatus } from "../../infrastructure/backend";
-import { renderDiff } from "./diff-presentation-view";
 import type { GitChange, GitDiffScope, GitStatus } from "../../infrastructure/backend";
-import type { ViewerKind, ViewerView } from "../viewers/viewer-view";
 import type { TabId } from "../../shared/types";
+import type { ViewerKind, ViewerView } from "../viewers/viewer-view";
+import { renderDiff } from "./diff-presentation-view";
+import { openCompareDialog, shortRef, type ReviewTarget } from "./compare-dialog";
+import { Review } from "./review";
+import type { ChangesSession } from "./sessions";
+import "./changes.css";
 
+export { ChangesSessions } from "./sessions";
 export type ChangesScope = GitDiffScope;
 
 export const CHANGES_SCOPES: readonly ChangesScope[] = ["working", "staged", "all"];
@@ -48,7 +53,13 @@ export function gitChangeLabel(change: GitChange): string {
 
 export class ChangesView implements ViewerView {
   readonly root: HTMLDivElement;
+  private readonly review: Review;
   private readonly rootPathEl: HTMLSpanElement;
+  private readonly branchEl = document.createElement("span");
+  private readonly compareButton = document.createElement("button");
+  private readonly filters = document.createElement("div");
+  private readonly localButton = document.createElement("button");
+  private readonly totals = document.createElement("span");
   private readonly statusNoticeEl: HTMLDivElement;
   private readonly listCountEl: HTMLSpanElement;
   private readonly listEl: HTMLDivElement;
@@ -75,11 +86,16 @@ export class ChangesView implements ViewerView {
     private readonly tab: TabId,
     private readonly distro: string | null,
     kind: ViewerKind,
+    private readonly session: ChangesSession = {},
+    private readonly workspaceRoot: string | null = null,
   ) {
     this.path = kind.type === "changesViewer" ? kind.path : "";
+    this.scope = session.scope ?? "all";
+    this.selectedKey = session.file ?? null;
 
     this.root = document.createElement("div");
     this.root.className = "changes-view";
+    this.review = new Review(this.root, session.notes ??= []);
 
     const toolbar = document.createElement("div");
     toolbar.className = "changes-toolbar";
@@ -93,7 +109,21 @@ export class ChangesView implements ViewerView {
     this.rootPathEl.textContent = this.path;
     this.rootPathEl.title = this.path;
 
-    const filters = document.createElement("div");
+    this.branchEl.className = "changes-branch";
+    this.compareButton.className = "changes-compare";
+    this.compareButton.type = "button";
+    this.compareButton.textContent = "Compare…";
+    this.compareButton.title = "Choose a worktree, branch or tag";
+    this.compareButton.addEventListener("click", () => {
+      openCompareDialog(this.root, this.distro, this.target, this.path, this.workspaceRoot,
+        (target) => this.setTarget(target));
+    });
+    this.localButton.type = "button";
+    this.localButton.className = "changes-local";
+    this.localButton.textContent = "Uncommitted";
+    this.localButton.addEventListener("click", () => this.setTarget({ path: this.target.path, base: null }));
+    this.totals.className = "changes-totals";
+    const filters = this.filters;
     filters.className = "changes-filters";
     filters.setAttribute("role", "group");
     filters.setAttribute("aria-label", "Change scope");
@@ -116,7 +146,10 @@ export class ChangesView implements ViewerView {
     this.refreshButton.title = "Refresh changes";
     this.refreshButton.addEventListener("click", () => this.refresh());
 
-    toolbar.append(title, this.rootPathEl, filters, this.refreshButton);
+    const actions = document.createElement("div");
+    actions.className = "changes-actions";
+    actions.append(this.compareButton, filters, this.localButton, this.review.button, this.refreshButton);
+    toolbar.append(title, this.branchEl, this.rootPathEl, actions);
 
     this.statusNoticeEl = document.createElement("div");
     this.statusNoticeEl.className = "changes-notice";
@@ -129,11 +162,9 @@ export class ChangesView implements ViewerView {
     listPanel.className = "changes-list-panel";
     const listHeader = document.createElement("div");
     listHeader.className = "changes-list-header";
-    const listTitle = document.createElement("span");
-    listTitle.textContent = "Changed files";
     this.listCountEl = document.createElement("span");
     this.listCountEl.className = "changes-list-count";
-    listHeader.append(listTitle, this.listCountEl);
+    listHeader.append(this.listCountEl, this.totals);
 
     this.listEl = document.createElement("div");
     this.listEl.className = "changes-list";
@@ -177,15 +208,20 @@ export class ChangesView implements ViewerView {
       return;
     }
     if (kind.path === this.path) return;
+    this.setTarget({ path: kind.path, base: null });
     this.path = kind.path;
-    this.rootPathEl.textContent = this.path;
-    this.rootPathEl.title = this.path;
-    this.scope = "all";
-    this.statusError = null;
+  }
+
+  private get target(): ReviewTarget {
+    return this.session.target ?? { path: this.path, base: null };
+  }
+
+  private setTarget(target: ReviewTarget): void {
+    if (this.disposed) return;
+    if (target.path !== this.target.path) this.clearSelection();
+    this.session.target = target;
+    this.scope = this.session.scope = "all";
     this.updateFilterButtons();
-    this.status = null;
-    this.clearSelection();
-    this.renderList();
     this.loadStatus();
   }
 
@@ -198,8 +234,10 @@ export class ChangesView implements ViewerView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.review.redraw = undefined;
     this.statusRequest += 1;
     this.diffRequest += 1;
+    for (const dialog of this.root.querySelectorAll<HTMLDialogElement>("dialog[open]")) dialog.close();
     this.root.remove();
   }
 
@@ -214,13 +252,18 @@ export class ChangesView implements ViewerView {
     this.statusLoading = true;
     this.status = null;
     this.statusError = null;
-    this.rootPathEl.textContent = this.path;
-    this.rootPathEl.title = this.path;
+    const { path, base } = this.target;
+    this.rootPathEl.textContent = this.rootPathEl.title = path;
+    this.totals.textContent = "";
+    this.branchEl.textContent = this.branchEl.title = base ? `${shortRef(base)} → HEAD` : "";
+    this.filters.hidden = base !== null;
+    this.localButton.hidden = base === null;
     this.setStatusNotice("loading…", false);
     this.clearDiffForStatusRefresh();
     this.updateControls();
     this.renderList();
-    void gitStatus(this.distro, this.path).then(
+    const query = base ? gitStatus(this.distro, path, base) : gitStatus(this.distro, path);
+    void query.then(
       (status) => {
         if (this.disposed || request !== this.statusRequest) return;
         this.statusLoading = false;
@@ -228,6 +271,18 @@ export class ChangesView implements ViewerView {
         this.statusError = null;
         this.rootPathEl.textContent = status.root;
         this.rootPathEl.title = status.root;
+        this.session.target = { path: status.root, base };
+        const name = status.branch ?? "Detached HEAD";
+        const range = status.comparison;
+        this.branchEl.textContent = base ? `${shortRef(base)} → ${name}` : name;
+        this.branchEl.title = range ? `${base} · merge base ${range.base} → ${range.head}` : name;
+        if (range && !status.truncated) {
+          const added = document.createElement("span");
+          const removed = document.createElement("span");
+          added.textContent = `+${range.additions}`;
+          removed.textContent = `−${range.deletions}`;
+          this.totals.append(added, " ", removed);
+        }
         this.reconcileSelection();
         this.renderList();
         this.updateControls();
@@ -243,7 +298,7 @@ export class ChangesView implements ViewerView {
         this.status = null;
         this.statusError = String(error);
         this.clearSelection();
-        this.setStatusNotice(`cannot read git status: ${error}`, true);
+        this.setStatusNotice(base ? `Cannot compare ${shortRef(base)} with HEAD. ${error}` : `cannot read git status: ${error}`, true);
         this.updateControls();
         this.renderList();
       },
@@ -252,12 +307,14 @@ export class ChangesView implements ViewerView {
 
   private updateControls(): void {
     this.refreshButton.disabled = this.statusLoading;
+    this.compareButton.disabled = this.localButton.disabled = this.statusLoading;
     for (const button of this.filterButtons.values()) {
       button.disabled = this.statusLoading || this.status === null;
     }
   }
 
   private clearDiffForStatusRefresh(): void {
+    this.review.redraw = undefined;
     this.diffHeaderEl.textContent = "Diff";
     this.diffNoticeEl.hidden = this.selectedKey === null;
     this.diffNoticeEl.classList.remove("error");
@@ -289,7 +346,7 @@ export class ChangesView implements ViewerView {
 
   private setScope(scope: ChangesScope): void {
     if (this.disposed || this.statusLoading || this.status === null || scope === this.scope) return;
-    this.scope = scope;
+    this.scope = this.session.scope = scope;
     this.updateFilterButtons();
     const selected = this.findVisibleChange(this.selectedKey);
     if (selected === null) {
@@ -312,7 +369,7 @@ export class ChangesView implements ViewerView {
     if (this.disposed || this.statusLoading || this.status === null) return;
     const key = gitChangeKey(change);
     if (key === this.selectedKey && this.selectedChange === change) return;
-    this.selectedKey = key;
+    this.selectedKey = this.session.file = key;
     this.selectedChange = change;
     for (const row of this.listEl.querySelectorAll<HTMLButtonElement>(".changes-file")) {
       const selected = row.dataset.changeKey === key;
@@ -323,8 +380,9 @@ export class ChangesView implements ViewerView {
   }
 
   private clearSelection(): void {
+    this.review.redraw = undefined;
     this.diffHeaderEl.textContent = "Diff";
-    this.selectedKey = null;
+    this.selectedKey = this.session.file = null;
     this.selectedChange = null;
     this.diffRequest += 1;
     this.diffNoticeEl.hidden = true;
@@ -338,7 +396,9 @@ export class ChangesView implements ViewerView {
   private loadDiff(change: GitChange): void {
     const status = this.status;
     if (status === null) return;
+    this.review.redraw = undefined;
     const request = ++this.diffRequest;
+    const range = status.comparison;
     this.diffHeaderEl.textContent = "Diff";
     this.diffNoticeEl.hidden = false;
     this.diffNoticeEl.classList.remove("error");
@@ -350,7 +410,7 @@ export class ChangesView implements ViewerView {
       root: status.root,
       path: change.path,
       originalPath: gitDiffSource(change, this.scope),
-      scope: this.scope,
+      scope: range ? { branch: { base: range.base, head: range.head } } : this.scope,
       untracked: change.untracked,
       unborn: status.unborn,
     }).then(
@@ -364,6 +424,19 @@ export class ChangesView implements ViewerView {
         }
         const presentation = renderDiff(this.diffEl, diff.text, {
           scope: this.scope,
+          comparison: range,
+          comments: {
+            review: this.review,
+            file: {
+              root: status.root,
+              scope: range
+                ? `${this.target.base} → ${status.branch ?? "HEAD"} (${range.base.slice(0, 12)}…${range.head.slice(0, 12)})`
+                : `${status.branch ?? "Detached HEAD"} · ${this.scope}`,
+              path: change.path,
+              originalPath: gitDiffSource(change, this.scope),
+              untracked: change.untracked,
+            },
+          },
           untracked: change.untracked,
           unborn: status.unborn,
           truncated: diff.truncated,
@@ -431,18 +504,28 @@ export class ChangesView implements ViewerView {
       const row = document.createElement("button");
       row.type = "button";
       row.className = "changes-file";
-      row.dataset.changeKey = gitChangeKey(entry);
-      row.classList.toggle("selected", gitChangeKey(entry) === this.selectedKey);
-      row.setAttribute("aria-pressed", String(gitChangeKey(entry) === this.selectedKey));
+      const key = gitChangeKey(entry);
+      row.dataset.changeKey = key;
+      row.classList.toggle("selected", key === this.selectedKey);
+      row.setAttribute("aria-pressed", String(key === this.selectedKey));
       row.title = gitChangeLabel(entry);
 
       const status = document.createElement("span");
       status.className = "changes-file-status";
-      status.textContent = `${entry.indexStatus}${entry.worktreeStatus}`;
+      status.textContent = this.status?.comparison ? entry.indexStatus : `${entry.indexStatus}${entry.worktreeStatus}`;
 
       const name = document.createElement("span");
       name.className = "changes-file-name";
-      name.textContent = gitChangeLabel(entry);
+      const slash = entry.path.lastIndexOf("/", entry.path.length - 2);
+      if (slash >= 0 && !entry.originalPath) {
+        const folder = document.createElement("small");
+        folder.textContent = entry.path.slice(0, slash + 1);
+        const file = document.createElement("span");
+        file.textContent = entry.path.slice(slash + 1);
+        name.append(folder, file);
+      } else {
+        name.textContent = row.title;
+      }
 
       row.append(status, name);
       row.addEventListener("click", () => this.selectChange(entry));

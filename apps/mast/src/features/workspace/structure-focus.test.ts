@@ -115,6 +115,68 @@ function xtermInput(): HTMLTextAreaElement {
   return el;
 }
 
+describe("패널 최대화와 직전 탭", () => {
+  it.each([true, false])("다른 패널에서 누른 탭으로 이동하는 중간 포커스를 건너뛴다 (click 전 반영 %s)", (early) => {
+    setup();
+    const left = { ...SPLIT.panes[1], tabs: [TERMINAL_TAB, tab(4, FOLDER_TAB.kind)] };
+    const panes = { ...SPLIT.panes, 1: left };
+    view!.render(snapshot(1, { ...SPLIT, panes }));
+    const clicked = root.querySelector<HTMLElement>('.tab[data-tab-id="4"]')!;
+    clicked.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    const focused = snapshot(2, { ...SPLIT, activePane: LEFT_PANE, panes });
+    if (early) view!.render(focused);
+    clicked.click();
+    if (!early) view!.render(focused);
+    view!.render(snapshot(3, { ...SPLIT, activePane: LEFT_PANE, panes: { ...panes, 1: { ...left, activeTab: 4 } } }));
+    expect(view!.lastUsedTab()).toBe(3);
+  });
+
+  it("빈 패널에서는 마지막으로 보던 탭으로 돌아가고 닫힌 탭은 건너뛴다", () => {
+    setup();
+    view!.render(snapshot(1, SPLIT));
+    view!.render(snapshot(2, { ...SPLIT, activePane: LEFT_PANE }));
+    const empty = { id: LEFT_PANE, activeTab: null, tabs: [] };
+    const panes = { ...SPLIT.panes, "1": empty };
+    view!.render(snapshot(3, { ...SPLIT, panes, activePane: LEFT_PANE }));
+    expect(view!.lastUsedTab()).toBe(3);
+  });
+
+  it("최대화와 복귀가 분할 DOM, 비율, 터미널 인스턴스를 그대로 둔다", () => {
+    setup();
+    view!.render(snapshot(1, ONE_PANE));
+    expect(view!.togglePaneMaximize()).toBe(false);
+    const input = xtermInput();
+    const split = snapshot(2, { ...SPLIT, activePane: LEFT_PANE });
+    view!.render(split);
+    const container = root.querySelector(".split");
+    const first = root.querySelector<HTMLElement>(".pane")!;
+    const ratio = first.style.flex;
+    expect(view!.togglePaneMaximize()).toBe(true);
+    view!.render(split);
+    expect(root.classList.contains("pane-maximized")).toBe(true);
+    expect(view!.togglePaneMaximize()).toBe(true);
+    expect(root.classList.contains("pane-maximized")).toBe(false);
+    expect(root.querySelector(".split")).toBe(container);
+    expect(first.style.flex).toBe(ratio);
+    expect(xtermInput()).toBe(input);
+  });
+
+  it("다른 pane으로 이동하거나 분할이 사라지면 자동 복귀하며 닫힌 탭은 직전 탭에서 제외한다", () => {
+    setup();
+    view!.render(snapshot(1, ONE_PANE));
+    view!.render(snapshot(2, SPLIT));
+    expect(view!.lastUsedTab()).toBe(2);
+    view!.togglePaneMaximize();
+    view!.render(snapshot(3, { ...SPLIT, activePane: LEFT_PANE }));
+    expect(root.querySelector(".pane-restore")).toBeNull();
+    expect(view!.lastUsedTab()).toBe(3);
+    view!.togglePaneMaximize();
+    view!.render(snapshot(4, ONE_PANE));
+    expect(view!.lastUsedTab()).toBeNull();
+    expect(root.classList.contains("pane-maximized")).toBe(false);
+  });
+});
+
 describe("구조 변경 중 포커스 보존 (D02 불변식 6)", () => {
   it("다른 pane 의 터미널 입력은 백엔드 split 뒤에도 같은 요소에 포커스가 남는다", () => {
     setup();
