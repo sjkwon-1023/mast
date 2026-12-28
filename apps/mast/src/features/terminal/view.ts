@@ -129,8 +129,6 @@ export class TerminalView {
     };
 
     this.term = new Terminal({
-      scrollback: 5000,
-
       ...terminalViewOptions(),
       linkHandler: { activate: activateLink },
     });

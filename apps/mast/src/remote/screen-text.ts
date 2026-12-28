@@ -4,8 +4,8 @@
 // **모델**로만 쓰고 그 버퍼의 줄들을 줄바꿈되는 텍스트로 그리면 세로 스크롤만
 // 남는다 — 색과 상자 그리기 정렬을 잃는 대신 손가락으로 읽을 수 있는 화면이 된다.
 
-/** 뷰포트 + 최근 스크롤백. 그 이상은 폰에서 읽지 않는다. */
-export const MAX_SCREEN_LINES = 400;
+/** 현재 화면을 포함해 원격 웹에 표시할 최대 터미널 행 수. */
+export const MAX_SCREEN_LINES = 5_000;
 
 export const MIN_FONT_PX = 10;
 export const MAX_FONT_PX = 22;

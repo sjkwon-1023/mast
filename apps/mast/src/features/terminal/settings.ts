@@ -91,6 +91,7 @@ export function unregisterTerminalFontTarget(view: TerminalFontTarget): void {
 }
 
 export function terminalViewOptions(mac = IS_MAC): {
+  scrollback: number;
   fontSize: number;
   fontFamily: string;
   lineHeight: number;
@@ -98,7 +99,13 @@ export function terminalViewOptions(mac = IS_MAC): {
   macOptionIsMeta?: boolean;
   macOptionClickForcesSelection?: boolean;
 } {
-  const base = { fontSize, fontFamily, lineHeight: TERMINAL_LINE_HEIGHT, theme: { ...terminalTheme } };
+  const base = {
+    scrollback: 10_000,
+    fontSize,
+    fontFamily,
+    lineHeight: TERMINAL_LINE_HEIGHT,
+    theme: { ...terminalTheme },
+  };
   if (!mac) return base;
   // 마우스를 추적하는 TUI 안에서도 Option+드래그로 텍스트를 선택할 수 있게 한다
   // (Terminal.app·iTerm2 관례). Windows 는 Shift+드래그가 같은 일을 하고 여기서 바꾸지 않는다.
