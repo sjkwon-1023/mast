@@ -18,6 +18,9 @@ HELP = """usage:
   mast ls                           list this workspace's tabs
   mast read [--lines N] <target>    print the last lines of another tab (off until paneRead is on)
   mast send [-l] <target> <text...>   type into another tab (-l: do not submit)
+  mast send --receipt <target> <text...>  send one agent task with a request ID and reply instructions
+  mast receipt [ID]                 check delivery and replies for this terminal session
+  mast ack ID [result...]           acknowledge a task from its receiving tab
   mast id                           print this tab's stable ID
   mast config [get|set|reset ...]     inspect or change saved settings
   mast browser --help               inspect and control browser tabs
@@ -167,7 +170,11 @@ def main(args):
     command, rest = args[0], args[1:]
     if command == "ls":
         list_tabs(rest)
+    elif command in ("receipt", "ack") or (command == "send" and rest[:1] == ["--receipt"]):
+        os.execv(sys.executable, [sys.executable, str(BIN / "mast-presentation.py"), command] + rest)
     elif command == "send":
+        if rest[:2] in (["-l", "--receipt"], ["--literal", "--receipt"]):
+            raise ValueError("--receipt cannot be combined with -l")
         send(rest)
     elif command == "id":
         if rest or not re.fullmatch(r"[0-9]+", os.environ.get("MAST_TAB", "")):

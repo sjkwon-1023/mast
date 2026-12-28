@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mast layout / open / diff / read: 실행 중인 Mast 앱에 요청한다.
+"""mast layout / open / diff / read 및 전송 확인 명령을 실행 중인 앱에 요청한다.
 
 성공은 result JSON 한 줄(stdout)이다. 예외는 read 다: 화면 줄을 줄마다 LF 를 붙여 그대로 쓰고 JSON 으로 감싸지 않는다.
 실패는 {"error":{"code","message"}} 한 줄(stderr)이고 종료 코드 1이다.
@@ -32,6 +32,8 @@ READ_TIMEOUT_MESSAGE = (
 )
 READ_LINES_DEFAULT = 100
 READ_LINES_MAX = 1000
+DELIVERY_ACTIONS = ("send", "receipt", "ack")
+DELIVERY_DEADLINE = 6
 
 
 def load_browser():
@@ -58,7 +60,46 @@ def line_count(value):
     raise argparse.ArgumentTypeError(f"must be an integer from 1 to {READ_LINES_MAX}")
 
 
+def delivery_args(argv):
+    action = argv[0]
+    parser = argparse.ArgumentParser(prog=f"mast {action}", allow_abbrev=False)
+    if action == "send":
+        parser.add_argument("--receipt", required=True, action="store_true", help="include a request ID and reply instructions")
+        parser.add_argument("target")
+        parser.add_argument("text", nargs=argparse.REMAINDER, help="one-line agent task")
+    elif action == "ack":
+        parser.add_argument("id")
+        parser.add_argument("reply", nargs=argparse.REMAINDER)
+    else:
+        parser.add_argument("id", nargs="?")
+    args = parser.parse_args(argv[1:])
+    if action != "send" and args.id is not None and not re.fullmatch("[0-9a-f]{12}", args.id):
+        parser.error("request ID must be 12 lowercase hexadecimal digits")
+
+    def check_line(value, limit):
+        if re.search(r"[\x00-\x1f\x7f-\x9f]", value) or len(value.encode("utf-8")) > limit:
+            parser.error(f"expected a single line without control characters, at most {limit} UTF-8 bytes")
+
+    if action == "send":
+        check_line(args.target, 32768)
+        if not args.target.strip() or ";" in args.target or (args.target.startswith("#") and not re.fullmatch("#[0-9]+", args.target)):
+            parser.error("expected a tab title or '#<id>'")
+        args.text = " ".join(args.text)
+        if not args.text.strip():
+            parser.error("a task is required")
+        check_line(args.text, 24 * 1024)
+        args.id = os.urandom(6).hex()
+    elif action == "ack":
+        args.reply = " ".join(args.reply)
+        check_line(args.reply, 1024)
+    args.action = action
+    return args
+
+
 def parse_args(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in DELIVERY_ACTIONS:
+        return delivery_args(argv)
     root = argparse.ArgumentParser(prog="mast")
     sub = root.add_subparsers(dest="action", required=True, metavar="{layout,open,diff,read}")
     sub.add_parser("layout", usage="mast layout")
@@ -98,6 +139,12 @@ def parse_args(argv=None):
 
 
 def make_request(args):
+    if args.action == "send":
+        return {"action": "send", "id": args.id, "target": args.target, "text": args.text}
+    if args.action == "receipt":
+        return {"action": "receipt", "id": args.id}
+    if args.action == "ack":
+        return {"action": "ack", "id": args.id, "reply": args.reply}
     if args.action == "layout":
         return {"action": "layout"}
     if args.action == "read":
@@ -113,8 +160,9 @@ def make_request(args):
 
 
 def query(request, kind="presentation"):
+    deadline = DELIVERY_DEADLINE if kind == "delivery" else DEADLINE_SECONDS
     return browser._query_once(
-        request, time.monotonic() + DEADLINE_SECONDS, kind=kind, max_reply=MAX_REPLY
+        request, time.monotonic() + deadline, kind=kind, max_reply=MAX_REPLY
     )
 
 
@@ -138,8 +186,36 @@ def write_read_lines(data):
     return 0
 
 
+def delivery(args):
+    request = make_request(args)
+    if len(json.dumps(request, ensure_ascii=False).encode("utf-8")) > 32768:
+        return fail({"code": "too_large", "message": "Encoded request exceeds 32 KiB"})
+    try:
+        result = query(request, kind="delivery")
+        if args.id is None:
+            if not isinstance(result["receipts"], list):
+                raise ValueError("invalid receipt list")
+        elif result["id"] != args.id or result["delivery"] not in ("sending", "written", "unconfirmed"):
+            raise ValueError("invalid receipt")
+        elif args.action == "send" and result["delivery"] != "written":
+            raise ValueError("input was not confirmed")
+        elif args.action == "ack" and result["acknowledged"] is not True:
+            raise ValueError("reply was not confirmed")
+    except ReplyError as error:
+        return fail({**error.error, "id": args.id})
+    except (TimeoutError, OSError, ValueError, KeyError, TypeError) as error:
+        message = str(error)
+        if args.action in ("send", "ack"):
+            message += f". Unconfirmed. Check 'mast receipt {args.id}' before retrying."
+        return fail({"code": "timeout" if isinstance(error, TimeoutError) else "io_error", "id": args.id, "message": message})
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def main(argv=None):
     args = parse_args(argv)
+    if args.action in DELIVERY_ACTIONS:
+        return delivery(args)
     reading = args.action == "read"
     kind = "read" if reading else "presentation"
     try:

@@ -175,6 +175,21 @@ completely and open it again** (`Ctrl+Shift+R` is not enough). Quitting ends run
 processes, so finish your work first. `paneRead` is the exception: it applies to the next `mast read`.
 [All settings](docs/SETTINGS.md).
 
+## 에이전트에 보낸 작업 확인
+
+WSL과 macOS에서 같은 워크스페이스의 **에이전트 탭**에 한 줄로 작업을 보낼 때 사용합니다. `--receipt`는 요청 번호와 회신 방법을 본문 앞에 붙입니다. 일반 셸에서 실행할 명령은 기존 `mast send`로 보냅니다.
+
+```bash
+mast send --receipt '#42' '변경점 검토해 줘'    # 보낸 탭에서 출력된 id 확인
+mast ack 123abc456def '검토 완료'               # 받은 탭에서 실제 id와 함께 실행
+mast receipt 123abc456def                       # 보낸 탭에서 결과 확인
+mast receipt                                    # 이 세션에서 주고받은 최근 요청
+```
+
+`written`은 터미널에 본문과 Enter를 썼다는 뜻입니다. 대상 세션이 직접 `mast ack`를 보내야 `acknowledged`가 `true`로 바뀌며, 작업 결과는 `reply`에서 확인합니다. `unconfirmed` 또는 시간 초과가 나오면 중복 지시를 피하기 위해 먼저 요청 번호로 확인하세요. 화면 읽기 권한은 필요 없습니다.
+
+[전달 확인의 범위와 보관 기간](docs/adr/0042-agent-delivery-receipts.md)
+
 ## Keyboard shortcuts
 
 Most app shortcuts use `Ctrl+Shift` or `Alt+Shift`. Pane navigation also accepts `Ctrl+Alt+arrows`.

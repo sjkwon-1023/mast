@@ -32,6 +32,15 @@ setup = load("native_setup", ROOT / "scripts/macos/setup.py")
 
 
 class NativeCli(unittest.TestCase):
+    def test_receipt_commands_use_the_shared_query_helper(self):
+        for argv in [["send", "--receipt", "#42", "검토"], ["receipt"], ["receipt", "123abc456def"], ["ack", "123abc456def", "완료"]]:
+            with self.subTest(argv=argv), patch.object(cli.os, "execv") as run, patch.object(cli, "emit") as emit:
+                cli.main(argv)
+                run.assert_called_once_with(sys.executable, [sys.executable, str(cli.BIN / "mast-presentation.py")] + argv)
+                emit.assert_not_called()
+        with self.assertRaises(ValueError):
+            cli.main(["send", "-l", "--receipt", "#42", "no"])
+
     def test_send_uses_the_existing_osc_contract(self):
         with patch.object(cli, "emit", return_value=True) as emit, patch.object(cli.time, "sleep"):
             cli.send(["#42", "한글", "\"$(touch /tmp/no)\"\nline"])

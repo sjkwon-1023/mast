@@ -276,8 +276,13 @@ struct Inner {
     startup_seen: bool,
 }
 
+struct PtyInput {
+    stream: Box<dyn Write + Send>,
+    sequence: u64,
+}
+
 /// waiter 스레드와 공유하는 PTY 입력 writer. 종료 후에는 None (fd 회수됨).
-type SharedWriter = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
+type SharedWriter = Arc<Mutex<Option<PtyInput>>>;
 /// waiter 스레드와 공유하는 PTY master. drop 이 Windows 에서는
 /// `ClosePseudoConsole` 이라 블록된 read 를 풀어주는 종료 전파 수단이기도 하다.
 type SharedMaster = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
@@ -396,7 +401,7 @@ impl PtySession {
         // 공유한다 (공개 API 는 Box 를 받고 내부에서만 변환 — 메서드가 전부
         // &self 라 가능).
         let sink: Arc<dyn SessionSink> = Arc::from(sink);
-        let writer: SharedWriter = Arc::new(Mutex::new(Some(writer)));
+        let writer: SharedWriter = Arc::new(Mutex::new(Some(PtyInput { stream: writer, sequence: 0 })));
         let master: SharedMaster = Arc::new(Mutex::new(Some(master)));
 
         // JoinHandle 은 보관하지 않는다(detach). 리더는 EOF/에러/killed 로, waiter
@@ -501,13 +506,23 @@ impl PtySession {
 
     /// PTY 입력(stdin)으로 bytes 를 쓴다. kill 이후에는 에러.
     pub fn write(&self, bytes: &[u8]) -> anyhow::Result<()> {
+        self.write_after(bytes, None).map(|_| ())
+    }
+
+    /// 본문과 Enter 사이에 다른 입력이 끼면 그 입력까지 제출하지 않는다.
+    /// 부분 쓰기 뒤 실패도 입력이 바뀐 경우라서 쓰기 전에 순번을 올린다.
+    pub(crate) fn write_after(&self, bytes: &[u8], after: Option<u64>) -> anyhow::Result<u64> {
         let mut guard = self.writer.lock().unwrap();
         let writer = guard
             .as_mut()
             .ok_or_else(|| anyhow!("session already killed"))?;
-        writer.write_all(bytes)?;
-        writer.flush()?;
-        Ok(())
+        if after.is_some_and(|seq| seq != writer.sequence) {
+            anyhow::bail!("intervening terminal input");
+        }
+        writer.sequence = writer.sequence.wrapping_add(1);
+        writer.stream.write_all(bytes)?;
+        writer.stream.flush()?;
+        Ok(writer.sequence)
     }
 
     /// PTY 창 크기를 변경한다 (자식에게 SIGWINCH 전달). kill 이후에는 에러.
@@ -1623,6 +1638,17 @@ mod tests {
                 SessionOptions::default(),
             )
             .expect("failed to spawn sh in pty")
+        }
+
+        #[test]
+        fn submitting_a_delivery_cannot_submit_intervening_input() {
+            let session = spawn_quiet();
+            let first = session.write_after(b"task", None).unwrap();
+            session.write(b"other input").unwrap();
+            assert!(session.write_after(b"\r", Some(first)).is_err());
+            let second = session.write_after(b"next", None).unwrap();
+            session.write_after(b"\r", Some(second)).unwrap();
+            assert!(session.write_after(b"\r", Some(second)).is_err());
         }
 
         #[test]

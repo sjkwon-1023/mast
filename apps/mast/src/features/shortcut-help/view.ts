@@ -82,6 +82,9 @@ export const MAST_COMMANDS: readonly MastCommandRow[] = [
     wslOnly: true,
   },
   { usage: "mast send [-l] <target> <text...>", label: "Type text into another tab (-l: fill it without submitting)", wslOnly: true },
+  { usage: "mast send --receipt <target> <text...>", label: "Send one agent task with a request ID and reply instructions", wslOnly: true },
+  { usage: "mast receipt [ID]", label: "Check this session’s deliveries and replies", wslOnly: true },
+  { usage: "mast ack ID [result...]", label: "Acknowledge a task from its receiving tab", wslOnly: true },
   { usage: "mast open [--pane ID | --split ID right|down] [--] <path>", label: "Show a file in a viewer pane", wslOnly: true },
   {
     usage: "mast diff [--pane ID | --split ID right|down] [--] [path]",
