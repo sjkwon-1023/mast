@@ -531,6 +531,32 @@ print(json.dumps(run_main(["read", "#42"])))
 });
 
 linuxSuite("Mast CLI through a pseudo-terminal", () => {
+  it("agent는 붙여넣기와 Enter를 한 번에 보내고 일반 입력과 -l은 그대로 둔다", () => {
+    const { home, cli } = installedHome("send");
+    const send = (...args: string[]) => viaPty(["bash", cli, "send", ...args], home);
+    const text = "검토 완료\n두 번째 줄 $(echo hi);";
+    expect(send("--agent", "#42", text, "끝")).toMatchObject({
+      status: 0, sends: [["#42", "\x1b[200~" + text + " 끝\x1b[201~\r"]],
+    });
+    expect(send("-l", "#42", text).sends).toEqual([["#42", text]]);
+    expect(send("#42", "실행").sends).toEqual([["#42", "실행"], ["#42", "\r"]]);
+  });
+
+  it("agent는 구분자와 Enter를 포함한 UTF-8 바이트 수와 옵션을 전송 전에 확인한다", () => {
+    const { home, cli } = installedHome("send-size");
+    const send = (...args: string[]) => viaPty(["bash", cli, "send", ...args], home);
+    const limit = "한".repeat(10918) + "a"; // 32 KiB - 13
+    expect(send("--agent", "#42", limit).sends).toEqual([["#42", "\x1b[200~" + limit + "\x1b[201~\r"]]);
+    for (const args of [
+      ["--agent", "#42", limit + "a"], ["--agent", "#42", ""], ["--agent", "#42", "\x1b[201~"],
+      ["--agent", "-l", "#42", "x"], ["--literal", "--agent", "#42", "x"], ["--agent", "#42"],
+      ["--agent", "bad\x07", "x"], ["--agent", "#42", " \n"],
+      ["--agent", "--receipt", "#42", "x"], ["--receipt", "--agent", "#42", "x"],
+    ]) {
+      expect(send(...args)).toMatchObject({ status: 2, sends: [], queries: [] });
+    }
+  });
+
   it("routes sends and queries to the tab shell across a nested controlling tty", () => {
     const { home } = installedHome("nested");
     const outcome = viaPty(["bash", "-c", `

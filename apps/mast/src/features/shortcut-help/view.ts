@@ -86,6 +86,7 @@ export const MAST_COMMANDS: readonly MastCommandRow[] = [
     label: "Print the last lines of another tab (off until paneRead is on)",
     wslOnly: true,
   },
+  { usage: "mast send --agent <target> <text...>", label: "Paste and submit a message to an agent such as Codex", wslOnly: true },
   { usage: "mast send [-l] <target> <text...>", label: "Type text into another tab (-l: fill it without submitting)", wslOnly: true },
   { usage: "mast send --receipt <target> <text...>", label: "Send one agent task with a request ID and reply instructions", wslOnly: true },
   { usage: "mast receipt [ID]", label: "Check this session’s deliveries and replies", wslOnly: true },
