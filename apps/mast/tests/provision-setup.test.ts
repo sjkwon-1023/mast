@@ -446,6 +446,22 @@ linuxSuite("provisioning script (setup_script() as streamed into bash -s)", { ti
     expect(distro.log()).toContain(FULL_RUN_LOG);
   });
 
+  it("v31에서 갱신할 때 기존 CLI와 훅, 전송 확인 도우미를 교체한다", () => {
+    const distro = new Distro();
+    expect(distro.run().status).toBe(0);
+    renameSync(distro.path(".mast", `.setup-v${VERSION}`), distro.path(".mast", ".setup-v31"));
+    const installed = ["mast", "mast-agent-hook.py", "mast-browser.py", "mast-presentation.py"].map((name) => {
+      const path = distro.path(".mast", "bin", name);
+      const contents = readFileSync(path, "utf8");
+      writeFileSync(path, "# v31\n");
+      return { path, contents };
+    });
+
+    expect(distro.run().status).toBe(0);
+    for (const { path, contents } of installed) expect(readFileSync(path, "utf8")).toBe(contents);
+    expect(distro.marker()).toBe(true);
+  });
+
   it("does not rewrite the zsh integration files on a run behind the current marker", () => {
     const distro = new Distro().withAgents();
     expect(distro.run().status).toBe(0);
@@ -1949,10 +1965,6 @@ linuxSuite("mast update (WSL CLI and the Windows PowerShell handoff)", { timeout
 
     expect(help.status).toBe(0);
     expect(help.stdout).toContain("\n  mast update                        update mast on Windows via its installer script\n");
-  });
-
-  it("전송 확인 CLI를 기존 설치에도 배포한다", () => {
-    expect(VERSION).toBe(32);
   });
 
   it("lists read in the installed CLI's help and rejects a bad --lines before sending", () => {
