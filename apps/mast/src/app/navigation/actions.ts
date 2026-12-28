@@ -35,15 +35,23 @@ export interface NavigationContext {
   toggleTerminalSearch?(): boolean;
   /** 단축키 안내 창 토글 — 스냅샷이 없어도 키를 소비하고 호출된다. 생략하면 키만 소비한다. */
   toggleShortcutHelp?(): void;
+  toggleInbox?(): void;
+  isInboxOpen?(): boolean;
+  togglePaneMaximize?(): boolean;
+  lastUsedTab?(): TabId | null;
 }
 
 /** 반복 keydown 은 실행하지 않고 소비만 하는 동작 — 토글 키와 대기 탭 이동이다.
  *  누른 채 있을 때 서랍·창이 흔들리거나 탭이 여러 개 넘어가는 것을 막는다. */
 const REPEAT_CONSUMED: ReadonlySet<KeyAction["type"]> = new Set([
+  "reopenClosedTab",
   "toggleNotepad",
   "toggleShortcutHelp",
   "toggleTerminalSearch",
   "nextNeedsInputTab",
+  "toggleInbox",
+  "togglePaneMaximize",
+  "lastUsedTab",
 ]);
 
 // 가로채기 목록의 키는 대상이 없어도 소비한다. capture로 xterm보다 먼저 처리한다.
@@ -69,6 +77,8 @@ export function installNavKeys(context: NavigationContext, mac = IS_MAC): () => 
       ev.preventDefault();
       ev.stopPropagation();
       if (ev.repeat && REPEAT_CONSUMED.has(action.type)) return;
+      if (action.type !== "toggleInbox" && context.isInboxOpen?.()) return;
+      if (ev.target instanceof Element && ev.target.closest("dialog[data-block-navigation]")) return;
       runNavAction(context, action);
     },
     { capture: true, signal: controller.signal },
@@ -78,6 +88,10 @@ export function installNavKeys(context: NavigationContext, mac = IS_MAC): () => 
 
 // 매 입력마다 최신 스냅샷을 읽고, 실제 명령은 UI의 오류 표시·포커스 보상 경로를 탄다.
 export function runNavAction(context: NavigationContext, action: KeyAction): void {
+  if (action.type === "toggleInbox") {
+    context.toggleInbox?.();
+    return;
+  }
   // 메모장 토글은 snapshot 유무와 무관하게 키를 소비한다 — 범위 확정은 뷰가 한다.
   if (action.type === "toggleNotepad") {
     context.toggleNotepad?.();
@@ -88,6 +102,10 @@ export function runNavAction(context: NavigationContext, action: KeyAction): voi
     return;
   }
   // 생성·사이드바 동작·전체 줌은 스냅샷이 없어도 처리한다.
+  if (action.type === "reopenClosedTab") {
+    void context.dispatchUI({ type: "reopenClosedTab" });
+    return;
+  }
   if (action.type === "newWorkspaceHere") {
     context.createWorkspaceHere();
     return;
@@ -114,6 +132,16 @@ export function runNavAction(context: NavigationContext, action: KeyAction): voi
   }
   const snapshot = context.getSnapshot();
   if (snapshot === null) return;
+  if (action.type === "togglePaneMaximize") {
+    if (!context.togglePaneMaximize?.()) context.showNotice?.("Split the workspace to maximize a pane");
+    return;
+  }
+  if (action.type === "lastUsedTab") {
+    const target = context.lastUsedTab?.();
+    if (target == null) context.showNotice?.("No previous tab");
+    else void revealTab(context, target);
+    return;
+  }
   if (action.type === "nextNeedsInputTab") {
     const target = findNextNeedsInputTab(snapshot);
     if (target === null) context.showNotice?.("No tabs need input");

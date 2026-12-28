@@ -38,6 +38,29 @@ function fixture(): StateSnapshot {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe("최근 닫은 탭 복구", () => {
+  it.each([false, true])("키 반복과 IME 조합은 복구하지 않는다 (mac=%s)", (mac) => {
+    const host = context(fixture());
+    const uninstall = installNavKeys(host, mac);
+    const key = mac ? { key: "T", metaKey: true } : { key: "R", altKey: true };
+    const send = (extra: KeyboardEventInit) => {
+      const ev = new KeyboardEvent("keydown", { cancelable: true, ...key, shiftKey: true, ...extra });
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    try {
+      expect(send({ isComposing: true })).toBe(false);
+      expect(send({ repeat: true })).toBe(true);
+      expect(send({ ctrlKey: true, altKey: false, metaKey: false, key: "R" })).toBe(false);
+      expect(host.dispatchUI).not.toHaveBeenCalled();
+      expect(send({})).toBe(true);
+      expect(host.dispatchUI).toHaveBeenCalledExactlyOnceWith({ type: "reopenClosedTab" });
+    } finally {
+      uninstall();
+    }
+  });
+});
+
 describe("navigation in PowerShell mode", () => {
   afterEach(() => applyWindowsShellSettings({ windowsShell: null }));
 
@@ -385,6 +408,42 @@ describe("navigation wiring", () => {
     } finally {
       uninstall();
       terminal.remove();
+    }
+  });
+});
+
+describe("대기 목록, 최대화, 직전 탭", () => {
+  it.each([false, true])("반복, IME, 터미널 키와 팝업 뒤의 탭 닫기를 구별한다 (mac=%s)", (mac) => {
+    const host = {
+      ...context(fixture()), toggleInbox: vi.fn(), togglePaneMaximize: vi.fn(() => true),
+      lastUsedTab: vi.fn(() => 5), isInboxOpen: vi.fn(() => false),
+    };
+    const uninstall = installNavKeys(host, mac);
+    const press = (key: string, extra: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", {
+        key, cancelable: true, shiftKey: true, metaKey: mac, altKey: !mac, ...extra,
+      });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    try {
+      for (const key of ["I", mac ? "Enter" : "Z", "L"]) {
+        expect(press(key, { ctrlKey: true, altKey: false, metaKey: false })).toBe(false);
+        expect(press(key, { isComposing: true })).toBe(false);
+        expect(press(key, { repeat: true })).toBe(true);
+        expect(press(key)).toBe(true);
+      }
+      expect(host.toggleInbox).toHaveBeenCalledOnce();
+      expect(host.togglePaneMaximize).toHaveBeenCalledOnce();
+      expect(host.lastUsedTab).toHaveBeenCalledOnce();
+      expect(host.dispatchUI).toHaveBeenCalledWith({ type: "activateTab", tab: 5 });
+      host.isInboxOpen.mockReturnValue(true);
+      expect(press("w", { shiftKey: !mac })).toBe(true);
+      expect(host.dispatchUI).toHaveBeenCalledOnce();
+      expect(press("i")).toBe(true);
+      expect(host.toggleInbox).toHaveBeenCalledTimes(2);
+    } finally {
+      uninstall();
     }
   });
 });

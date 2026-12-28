@@ -277,8 +277,13 @@ struct Inner {
     startup_seen: bool,
 }
 
+struct PtyInput {
+    stream: Box<dyn Write + Send>,
+    sequence: u64,
+}
+
 /// waiter 스레드와 공유하는 PTY 입력 writer. 종료 후에는 None (fd 회수됨).
-type SharedWriter = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
+type SharedWriter = Arc<Mutex<Option<PtyInput>>>;
 /// waiter 스레드와 공유하는 PTY master. drop 이 Windows 에서는
 /// `ClosePseudoConsole` 이라 블록된 read 를 풀어주는 종료 전파 수단이기도 하다.
 type SharedMaster = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
@@ -394,7 +399,7 @@ impl PtySession {
         // 공유한다 (공개 API 는 Box 를 받고 내부에서만 변환 — 메서드가 전부
         // &self 라 가능).
         let sink: Arc<dyn SessionSink> = Arc::from(sink);
-        let writer: SharedWriter = Arc::new(Mutex::new(Some(writer)));
+        let writer: SharedWriter = Arc::new(Mutex::new(Some(PtyInput { stream: writer, sequence: 0 })));
         let master: SharedMaster = Arc::new(Mutex::new(Some(master)));
 
         // JoinHandle 은 보관하지 않는다(detach). 리더는 EOF/에러/killed 로, waiter
@@ -498,13 +503,23 @@ impl PtySession {
 
     /// PTY 입력(stdin)으로 bytes 를 쓴다. kill 이후에는 에러.
     pub fn write(&self, bytes: &[u8]) -> anyhow::Result<()> {
+        self.write_after(bytes, None).map(|_| ())
+    }
+
+    /// 본문과 Enter 사이에 다른 입력이 끼면 그 입력까지 제출하지 않는다.
+    /// 부분 쓰기 뒤 실패도 입력이 바뀐 경우라서 쓰기 전에 순번을 올린다.
+    pub(crate) fn write_after(&self, bytes: &[u8], after: Option<u64>) -> anyhow::Result<u64> {
         let mut guard = self.writer.lock().unwrap();
         let writer = guard
             .as_mut()
             .ok_or_else(|| anyhow!("session already killed"))?;
-        writer.write_all(bytes)?;
-        writer.flush()?;
-        Ok(())
+        if after.is_some_and(|seq| seq != writer.sequence) {
+            anyhow::bail!("intervening terminal input");
+        }
+        writer.sequence = writer.sequence.wrapping_add(1);
+        writer.stream.write_all(bytes)?;
+        writer.stream.flush()?;
+        Ok(writer.sequence)
     }
 
     /// PTY 창 크기를 변경한다 (자식에게 SIGWINCH 전달). kill 이후에는 에러.
@@ -1153,8 +1168,6 @@ fn unpack_size(packed: u32) -> (u16, u16) {
     ((packed >> 16) as u16, packed as u16)
 }
 
-/// 세션 레지스트리 — `SessionId` 를 발급하고 세션을 보관한다. 내부 동기화는
-/// std Mutex (외부 lock 없이 스레드 간 공유 가능).
 /// 최종 종료 중에는 sink 콜백이 영속된 Running 탭을 Exited 탭으로 바꾸면 안 된다 —
 /// 앱을 다시 열 때 그 셸들을 다시 스폰해야 한다.
 struct ManagedSink {
@@ -1177,74 +1190,32 @@ impl SessionSink for ManagedSink {
     }
 }
 
-pub struct SessionManager {
-    stopping: Arc<AtomicBool>,
-    next_id: Mutex<SessionId>,
-    sessions: Mutex<HashMap<SessionId, Arc<PtySession>>>,
-    /// 탭 닫기로 레지스트리에서 빠졌지만 leader 가 아직 reap 되지 않았을 수 있는 세션의
-    /// 신호 권한. 에스컬레이션 스레드는 앱 종료(`process::exit`)와 함께 사라지므로
-    /// [`shutdown`](Self::shutdown) 이 이 leader 들도 직접 끝낸다. reap 된 항목은 다음
-    /// 추가 때 걸러 낸다. lock 순서: `sessions` → `closing`.
+/// 셸 시작 마감(5초)과 macOS의 신호 유예 시간(0.5초)을 포함한다.
+const SESSION_DRAIN_LIMIT: Duration = Duration::from_secs(6);
+
+#[derive(Default)]
+struct Registry {
+    next_id: SessionId,
+    sessions: HashMap<SessionId, Arc<PtySession>>,
+    pending: usize,
+    // 탭을 닫아도 macOS의 지연 종료 신호는 아직 전송되지 않았을 수 있다.
     #[cfg(target_os = "macos")]
-    closing: Mutex<Vec<Arc<crate::platform::macos::ProcessScope>>>,
-    /// 진행 중인 [`create`](Self::create). shutdown 이 시작된 뒤 끝난 스폰은 create 가
-    /// 스스로 정리하는데, shutdown 이 그 정리를 기다리지 않고 반환하면 곧 올
-    /// `process::exit` 가 정리를 끊는다.
-    #[cfg(target_os = "macos")]
-    spawns: SpawnsInFlight,
+    closing: Vec<Arc<crate::platform::macos::ProcessScope>>,
 }
 
-/// shutdown 이 진행 중인 스폰을 기다리는 상한. 글루의 스폰 마감(5s)에 create 자신의
-/// HUP → grace(500ms) → KILL 정리를 더한 값을 덮는다. 넘기면 기록만 남기고 진행한다 —
-/// 앱 종료를 무기한 막지 않는다.
-#[cfg(target_os = "macos")]
-const SPAWN_DRAIN_LIMIT: Duration = Duration::from_secs(6);
-
-/// 진행 중인 `create()` 수와 그 수가 0 이 됐음을 알리는 condvar.
-///
-/// stopping 확인과 증가를 같은 lock 아래에서 한다. shutdown 은 stopping 을 세운 **뒤에**
-/// 같은 lock 으로 수를 읽으므로, 입장한 create 는 shutdown 이 반드시 보고, shutdown 이
-/// 수를 읽은 뒤 들어오려는 create 는 stopping 을 반드시 보고 거절된다.
-#[cfg(target_os = "macos")]
-#[derive(Default)]
-struct SpawnsInFlight {
-    count: Mutex<usize>,
+pub struct SessionManager {
+    stopping: Arc<AtomicBool>,
+    registry: Mutex<Registry>,
     idle: Condvar,
 }
 
-#[cfg(target_os = "macos")]
-impl SpawnsInFlight {
-    fn enter<'a>(&'a self, stopping: &AtomicBool) -> anyhow::Result<SpawnInFlight<'a>> {
-        let mut count = self.count.lock().unwrap();
-        ensure!(!stopping.load(Ordering::Acquire), "session manager is shutting down");
-        *count += 1;
-        Ok(SpawnInFlight(self))
-    }
+struct SessionChange<'a>(&'a SessionManager);
 
-    /// 진행 중인 create 가 모두 끝날 때까지 `deadline` 까지만 기다린다. 다 끝났으면 true.
-    fn wait_idle(&self, deadline: Instant) -> bool {
-        let mut count = self.count.lock().unwrap();
-        while *count > 0 {
-            let now = Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            count = self.idle.wait_timeout(count, deadline - now).unwrap().0;
-        }
-        true
-    }
-}
-
-/// create 가 끝날 때(성공·실패·정리 모두) 진행 중 수를 되돌리는 RAII guard.
-#[cfg(target_os = "macos")]
-struct SpawnInFlight<'a>(&'a SpawnsInFlight);
-
-#[cfg(target_os = "macos")]
-impl Drop for SpawnInFlight<'_> {
+impl Drop for SessionChange<'_> {
     fn drop(&mut self) {
-        let mut count = self.0.count.lock().unwrap();
-        *count -= 1;
-        if *count == 0 {
+        let mut registry = self.0.registry.lock().unwrap();
+        registry.pending -= 1;
+        if registry.pending == 0 {
             self.0.idle.notify_all();
         }
     }
@@ -1254,13 +1225,19 @@ impl SessionManager {
     pub fn new() -> Self {
         Self {
             stopping: Arc::new(AtomicBool::new(false)),
-            next_id: Mutex::new(1),
-            sessions: Mutex::new(HashMap::new()),
-            #[cfg(target_os = "macos")]
-            closing: Mutex::new(Vec::new()),
-            #[cfg(target_os = "macos")]
-            spawns: SpawnsInFlight::default(),
+            registry: Mutex::new(Registry {
+                next_id: 1,
+                ..Registry::default()
+            }),
+            idle: Condvar::new(),
         }
+    }
+
+    // 셸 시작 전이나 목록에서 뺀 직후에는 shutdown이 셸을 직접 찾을 수 없다.
+    // 목록과 같은 잠금 아래에서 집계하고 셸 정리가 끝나면 해제한다.
+    fn track(&self, registry: &mut Registry) -> SessionChange<'_> {
+        registry.pending += 1;
+        SessionChange(self)
     }
 
     /// 세션을 생성한다: id 를 먼저 발급하고, 그 id 로 `make_sink` 를 호출해 sink 를
@@ -1275,24 +1252,24 @@ impl SessionManager {
         opts: SessionOptions,
         make_sink: impl FnOnce(SessionId) -> Box<dyn SessionSink>,
     ) -> anyhow::Result<SessionId> {
-        ensure!(!self.stopping.load(Ordering::Acquire), "session manager is shutting down");
-        // 함수가 끝날 때(아래 stopping 재검사 경로의 동기 정리까지 마친 뒤) 풀린다 —
-        // 다른 지역 변수보다 먼저 선언해 가장 나중에 drop 되게 한다.
-        #[cfg(target_os = "macos")]
-        let _in_flight = self.spawns.enter(&self.stopping)?;
-        let id = {
-            let mut next = self.next_id.lock().unwrap();
-            let id = *next;
-            *next += 1;
-            id
+        let (id, _starting) = {
+            let mut registry = self.registry.lock().unwrap();
+            ensure!(
+                !self.stopping.load(Ordering::Acquire),
+                "session manager is shutting down"
+            );
+            let id = registry.next_id;
+            registry.next_id += 1;
+            (id, self.track(&mut registry))
         };
         let sink = Box::new(ManagedSink {
-            sink: make_sink(id), stopping: Arc::clone(&self.stopping),
+            sink: make_sink(id),
+            stopping: Arc::clone(&self.stopping),
         });
         let session = PtySession::spawn(spec, sink, opts)?;
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut registry = self.registry.lock().unwrap();
         if self.stopping.load(Ordering::Acquire) {
-            drop(sessions);
+            drop(registry);
             // shutdown 이 이미 레지스트리를 비운 뒤라 이 세션은 그쪽에서 보이지 않는다.
             // 곧 `process::exit` 가 올 수 있으므로 macOS 에서는 에스컬레이션을 스레드에
             // 맡기지 않고 여기서 HUP → grace → KILL 을 끝낸다.
@@ -1307,30 +1284,24 @@ impl SessionManager {
             session.kill();
             anyhow::bail!("session manager shut down during spawn");
         }
-        sessions.insert(id, Arc::new(session));
+        registry.sessions.insert(id, Arc::new(session));
         Ok(id)
     }
 
-    /// 스폰을 더 받지 않고, 종료 콜백을 억제하고, 다른 컴포넌트가 아직 세션의 Arc 를
-    /// 쥐고 있어도 소유한 모든 세션을 종료한다.
-    ///
-    /// macOS 에서는 동기로 끝낸다 — 호출 직후 `process::exit` 가 오므로 에스컬레이션
-    /// 스레드에 맡기면 SIGKILL 이 영영 가지 않는다. 레지스트리의 모든 leader 와 탭 닫기로
-    /// 빠졌지만 아직 reap 되지 않은 leader 에 SIGHUP 을 보내고, grace 를 전체에서 한 번만
-    /// 기다린 뒤 아직 reap 되지 않은 leader 만 SIGKILL 한다. 이어서 shutdown 이 시작될 때
-    /// 진행 중이던 스폰이 끝나기를 상한([`SPAWN_DRAIN_LIMIT`]) 안에서 기다린다 — 그 스폰은
-    /// 끝난 뒤 stopping 을 보고 자기 leader 를 동기로 정리하므로, 반환할 때는 그 정리도
-    /// 끝나 있다.
+    /// 종료 콜백과 새 셸 생성을 막고, 다른 곳에서 참조 중인 셸까지 종료한다.
+    /// 앱이 곧바로 종료되므로 시작하거나 닫는 중인 셸도 정리를 마칠 시간을 준다.
     pub fn shutdown(&self) {
-        let sessions = {
-            let mut guard = self.sessions.lock().unwrap();
-            self.stopping.store(true, Ordering::Release);
-            std::mem::take(&mut *guard)
-        };
+        let mut registry = self.registry.lock().unwrap();
+        self.stopping.store(true, Ordering::Release);
+        let sessions = std::mem::take(&mut registry.sessions);
+        #[cfg(target_os = "macos")]
+        let mut scopes = std::mem::take(&mut registry.closing);
+        drop(registry);
+
+        let deadline = Instant::now() + SESSION_DRAIN_LIMIT;
         #[cfg(target_os = "macos")]
         {
-            let drain_deadline = Instant::now() + SPAWN_DRAIN_LIMIT;
-            let mut scopes = std::mem::take(&mut *self.closing.lock().unwrap());
+            // 닫힌 탭의 백그라운드 정리도 앱과 함께 멈추므로 신호 유예 시간을 공유한다.
             for scope in &scopes {
                 scope.hang_up();
             }
@@ -1339,45 +1310,43 @@ impl SessionManager {
                 scopes.push(Arc::clone(&session.process_scope));
             }
             crate::platform::macos::kill_unreaped_after_grace(&scopes);
-            if !self.spawns.wait_idle(drain_deadline) {
-                eprintln!(
-                    "[mast] shutdown: a shell spawn still running after {SPAWN_DRAIN_LIMIT:?}; \
-                     exiting without its cleanup"
-                );
-            }
         }
         #[cfg(not(target_os = "macos"))]
-        for session in sessions.into_values() { session.kill(); }
+        for session in sessions.into_values() {
+            session.kill();
+        }
+        let registry = self.registry.lock().unwrap();
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let wait = self
+            .idle
+            .wait_timeout_while(registry, remaining, |r| r.pending > 0)
+            .unwrap()
+            .1;
+        if wait.timed_out() {
+            eprintln!("[mast] session cleanup still pending after {SESSION_DRAIN_LIMIT:?}");
+        }
     }
 
     pub fn get(&self, id: SessionId) -> Option<Arc<PtySession>> {
-        self.sessions.lock().unwrap().get(&id).cloned()
+        self.registry.lock().unwrap().sessions.get(&id).cloned()
     }
 
-    /// 세션을 레지스트리에서 제거하고 kill 한다. 존재했으면 true.
+    /// 세션을 목록에서 제거하고 잠금을 놓은 뒤 종료 신호를 보낸다.
     pub fn remove(&self, id: SessionId) -> bool {
-        // kill 은 sessions lock 을 놓은 뒤 수행한다 — sink 콜백·wait 지연이
-        // 레지스트리 전체를 잡아두지 않게.
-        let removed = {
-            let mut sessions = self.sessions.lock().unwrap();
-            let removed = sessions.remove(&id);
-            // 레지스트리에서 빼는 것과 같은 임계구역에서 종료 대기 목록에 올린다 — 그 사이에
-            // shutdown 이 끼어들어도 이 leader 는 둘 중 한 곳에서 반드시 보인다.
+        let (session, _closing) = {
+            let mut registry = self.registry.lock().unwrap();
+            let Some(session) = registry.sessions.remove(&id) else {
+                return false;
+            };
             #[cfg(target_os = "macos")]
-            if let Some(session) = &removed {
-                let mut closing = self.closing.lock().unwrap();
-                closing.retain(|scope| scope.unreaped());
-                closing.push(Arc::clone(&session.process_scope));
+            {
+                registry.closing.retain(|scope| scope.unreaped());
+                registry.closing.push(Arc::clone(&session.process_scope));
             }
-            removed
+            (session, self.track(&mut registry))
         };
-        match removed {
-            Some(session) => {
-                session.kill();
-                true
-            }
-            None => false,
-        }
+        session.kill();
+        true
     }
 
     /// 등록된 세션 id 목록 — 오름차순. 레지스트리 lock 하나만 잡고 곧바로 놓는다
@@ -1386,7 +1355,14 @@ impl SessionManager {
     /// 가 **Dispatcher lock 아래에서** 레지스트리 스냅샷을 뜨는 데 쓴다 — 그 순서의
     /// 근거는 그쪽 rustdoc 에 있다.
     pub fn ids(&self) -> Vec<SessionId> {
-        let mut ids: Vec<SessionId> = self.sessions.lock().unwrap().keys().copied().collect();
+        let mut ids: Vec<_> = self
+            .registry
+            .lock()
+            .unwrap()
+            .sessions
+            .keys()
+            .copied()
+            .collect();
         ids.sort_unstable();
         ids
     }
@@ -1395,10 +1371,11 @@ impl SessionManager {
     pub fn stats(&self) -> Vec<(SessionId, SessionStats)> {
         // 세션별 stats lock 을 잡는 동안 레지스트리 lock 을 들고 있지 않도록
         // (id, 핸들) 쌍만 먼저 복사한다.
-        let sessions: Vec<(SessionId, Arc<PtySession>)> = self
-            .sessions
+        let sessions: Vec<_> = self
+            .registry
             .lock()
             .unwrap()
+            .sessions
             .iter()
             .map(|(id, session)| (*id, Arc::clone(session)))
             .collect();
@@ -1655,6 +1632,17 @@ mod tests {
                 SessionOptions::default(),
             )
             .expect("failed to spawn sh in pty")
+        }
+
+        #[test]
+        fn submitting_a_delivery_cannot_submit_intervening_input() {
+            let session = spawn_quiet();
+            let first = session.write_after(b"task", None).unwrap();
+            session.write(b"other input").unwrap();
+            assert!(session.write_after(b"\r", Some(first)).is_err());
+            let second = session.write_after(b"next", None).unwrap();
+            session.write_after(b"\r", Some(second)).unwrap();
+            assert!(session.write_after(b"\r", Some(second)).is_err());
         }
 
         #[test]

@@ -3504,6 +3504,11 @@ check that the helper exits too.
     not the browser's pane. Typing afterwards reaches the revealed terminal.
 11. **Waiting-tab key with a browser page focused.** Focus a browser page and press `Alt+Shift+U`. It
     moves to the next waiting tab, and holding the key does not skip tabs. `Ctrl+Shift+U` goes to the page.
+12. **대기 목록과 이동 키(ADR-0040).** 서로 다른 워크스페이스에서 두 탭 이상을 입력 대기로 만든다.
+    터미널과 내장 브라우저에서 각각 `Alt+Shift+I`, 위아래 키, Enter로 정확한 탭에 이동한다.
+    목록을 다시 열어 Esc로 닫고 `Alt+Shift+L`을 두 번 눌러 같은 두 탭을 오가는지 확인한다.
+    중첩 분할에서 `Alt+Shift+Z`를 두 번 눌러 크기와 위치가 복구되고 다른 패널의 출력도
+    이어졌는지 확인한다. 세 단축키 모두 길게 눌러도 한 번만 동작해야 한다.
 
 ### Unreleased — terminal search field verification (ADR-0007 amendment 2026-12-03, ADR-0030 amendment 2026-12-03)
 
@@ -4072,10 +4077,10 @@ Status: **Windows + WSL field verification pending**. Automated Linux Git/proces
 Windows target compilation are separate evidence; they do not mark this checklist complete.
 Use a disposable repository and a copy of the state directory for downgrade checks.
 
-1. Open the pane-header **New changes viewer tab** button in a normal workspace and in a
-   bare worktree container. The toolbar must show the resolved worktree top level; the
-   persisted tab path must still be the supplied workspace root. A bare default branch
-   with no checkout must show an explicit error instead of choosing another branch.
+1. 일반 저장소와 bare 컨테이너에서 패널의 **New changes viewer tab**을 누른다. 활성 터미널의
+   현재 경로가 있으면 그곳에서, 없으면 워크스페이스 루트에서 연다. 탭에 저장한 시작 경로와
+   툴바에 표시한 워크트리 최상위 경로를 확인한다. bare 기본 브랜치의 체크아웃이 없으면
+   다른 브랜치를 임의로 고르지 않고 오류를 표시해야 한다.
 2. Prepare staged and unstaged changes to the same file, a rename, a deletion, and an
    untracked file. Verify Working / Staged / All baselines and source/destination rename
    names. Verify a repository with no commits and a real unresolved merge conflict.
@@ -4114,6 +4119,12 @@ Use a disposable repository and a copy of the state directory for downgrade chec
     they must not present a made-up two-sided merge result. A byte-truncated or more-than-
     5,000-line patch must show the relevant notice and remain bounded. HTML-looking code
     must never become HTML elements in either layout.
+12. **Compare…**에서 연결된 다른 워크트리와 기준 브랜치를 고른다. 변경 파일과 줄 수를
+    `git diff --stat <base>...HEAD`와 대조한다. 커밋하지 않은 수정은 **Uncommitted**에서
+    확인한다. 브랜치를 이동한 뒤 **Refresh**를 누르기 전까지 같은 커밋의 파일이 보여야 한다.
+13. 삭제한 줄과 추가한 줄에 각각 코멘트를 남긴다. 한글 조합 중 Enter, 저장, 수정, 삭제,
+    탭 전환, `Ctrl+Shift+R`, **Review → Copy review**, 닫기 취소를 확인한다. 잘린 패치나
+    바이너리에는 줄 코멘트 단추가 없어야 한다.
 
 Release the ADR-0021 compatibility build before the Changes build. Releases without that
 repair still discard a state containing a new tab kind; do not use live state to test them.

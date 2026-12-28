@@ -271,6 +271,63 @@ fn exit_invokes_on_exit_with_code() {
     );
 }
 
+#[test]
+fn tracked_send_writes_one_task_to_the_target_and_ack_never_types_a_reply() {
+    use mast_core::command::{
+        delivery, Command, CommandOutput, Dispatcher, NewTab, SessionHost, ShellSpawnReq,
+    };
+    use serde_json::Value;
+
+    struct Host(Arc<SessionManager>, Sender<Event>);
+    impl SessionHost for Host {
+        fn spawn_shell(&self, req: ShellSpawnReq) -> anyhow::Result<SessionId> {
+            let spec = if req.history_tab == Some(4) {
+                sh_c_spec(r#"stty -echo; printf READY; IFS= read -r line; printf 'GOT:%s:END' "$line"; exec cat >/dev/null"#)
+            } else {
+                sh_c_spec("exec cat >/dev/null")
+            };
+            self.0.create(spec, SessionOptions::default(), |_| {
+                Box::new(ChannelSink { tx: self.1.clone() })
+            })
+        }
+        fn kill(&self, session: SessionId) {
+            self.0.remove(session);
+        }
+    }
+
+    let sessions = Arc::new(SessionManager::new());
+    let (tx, rx) = mpsc::channel();
+    let mut d = Dispatcher::new(Box::new(Host(sessions.clone(), tx)));
+    let tab = NewTab::Terminal { cwd: None };
+    let CommandOutput::WorkspaceCreated { pane, session: Some(sender), .. } =
+        d.dispatch(Command::CreateWorkspace {
+            name: "test".into(), root_path: None, distro: None, tab: Some(tab.clone()),
+        }).unwrap() else { panic!() };
+    let CommandOutput::TabCreated { session: Some(target), .. } =
+        d.dispatch(Command::CreateTab { pane, tab }).unwrap() else { panic!() };
+    let d = Mutex::new(d);
+    let answer = |caller, request| -> Value {
+        serde_json::from_str(&delivery::answer(&d, &sessions, caller, request, Instant::now())).unwrap()
+    };
+    wait_for_marker(&rx, "READY");
+    // CLI의 delivery 질의 세 개. 대상 #4에 보낸 "테스트 실행"과 회신 "확인됨"이다.
+    let send = "eyJhY3Rpb24iOiJzZW5kIiwiaWQiOiIwMTIzNDVhYmNkZWYiLCJ0YXJnZXQiOiIjNCIsInRleHQiOiLthYzsiqTtirgg7Iuk7ZaJIn0=";
+    let ack = "eyJhY3Rpb24iOiJhY2siLCJpZCI6IjAxMjM0NWFiY2RlZiIsInJlcGx5Ijoi7ZmV7J2465CoIn0=";
+    let receipt = "eyJhY3Rpb24iOiJyZWNlaXB0IiwiaWQiOiIwMTIzNDVhYmNkZWYifQ==";
+    let result = answer(sender, send);
+    assert_eq!(result["result"]["delivery"], "written");
+    assert_eq!(result["result"]["acknowledged"], false);
+    wait_for_marker(&rx, "테스트 실행:END");
+    assert_eq!(answer(sender, send)["error"]["code"], "duplicate");
+    assert_eq!(answer(target, ack)["result"]["acknowledged"], true);
+    assert_eq!(answer(sender, receipt)["result"]["reply"], "확인됨");
+    let contents = String::from_utf8(sessions.get(target).unwrap().replay()).unwrap();
+    assert_eq!(contents.matches("mast ack 012345abcdef").count(), 1);
+    assert!(sessions.get(sender).unwrap().replay().is_empty());
+    sessions.remove(target);
+    sessions.remove(sender);
+}
+
 // 5) SessionManager — id 발급, create/get/remove/stats.
 #[test]
 fn manager_create_get_remove_stats() {

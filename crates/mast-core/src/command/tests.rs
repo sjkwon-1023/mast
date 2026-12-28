@@ -11,6 +11,8 @@ use crate::notify::OscBatch;
 use crate::osc::OscEvent;
 use crate::send::SendTargetError;
 
+mod reopen;
+
 /// 테스트용 fake 호스트 — 스폰 id 순차 발급(1부터), kill·스폰·해제 통지 기록,
 /// 스폰 실패 주입.
 #[derive(Default)]

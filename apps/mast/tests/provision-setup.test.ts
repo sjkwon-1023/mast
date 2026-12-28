@@ -1951,8 +1951,8 @@ linuxSuite("mast update (WSL CLI and the Windows PowerShell handoff)", { timeout
     expect(help.stdout).toContain("\n  mast update                        update mast on Windows via its installer script\n");
   });
 
-  it("is setup version 31, so existing installs also check Codex notify", () => {
-    expect(VERSION).toBe(31);
+  it("전송 확인 CLI를 기존 설치에도 배포한다", () => {
+    expect(VERSION).toBe(32);
   });
 
   it("lists read in the installed CLI's help and rejects a bad --lines before sending", () => {

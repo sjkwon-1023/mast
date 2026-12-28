@@ -25,6 +25,8 @@ fn shared_fixture_covers_kind_creation_and_content_contracts() {
     assert_eq!(DIFF_BYTES as u64, fixture["diffBytes"].as_u64().unwrap());
     let status = GitStatus {
         root: "/home/user/code/project/main".into(),
+        branch: Some("main".into()),
+        comparison: None,
         unborn: false,
         entries: vec![GitChange {
             path: "new name.rs".into(),
@@ -40,6 +42,9 @@ fn shared_fixture_covers_kind_creation_and_content_contracts() {
     let request: GitDiffRequest = serde_json::from_value(fixture["request"].clone()).unwrap();
     assert_eq!(request.scope, GitScope::Staged);
     assert_eq!(request.original_path.as_deref(), Some("old name.rs"));
+    let branch = serde_json::json!({"branch": {"base": "a".repeat(40), "head": "b".repeat(40)}});
+    let scope: GitScope = serde_json::from_value(branch.clone()).unwrap();
+    assert_eq!(serde_json::to_value(scope).unwrap(), branch);
     let diff = GitDiff {
         text: "rename from old name.rs\nrename to new name.rs\n".into(),
         truncated: false,

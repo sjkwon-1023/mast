@@ -2,7 +2,7 @@
 //! several hundred times and check that the process's resources come back to
 //! where they started.
 //!
-//! 이 파일이 재는 것은 [`mast_core::session::PtySession`] 하나뿐이다. 앱의
+//! 리소스 측정 대상은 [`mast_core::session::PtySession`] 하나뿐이다. 앱의
 //! `SessionManager`·`SinkRegistry`·Tauri 글루는 범위 밖이라, 여기가 green 이어도
 //! 앱 수준 누수는 여전히 가능하다 — 반대로 여기가 red 면 원인은 코어나
 //! `portable-pty`/ConPTY 쪽에 있다는 뜻이라 조사 범위가 좁아진다.
@@ -12,7 +12,7 @@
 //! 값이 오르내리는 것은 정상이고(ConPTY 는 conhost 프로세스를 동반한다), 사이클이
 //! 끝난 뒤에도 남아 있는 것만이 누수다.
 //!
-//! 기본 `cargo test` 에서는 돌지 않는다(`#[ignore]`). 실행:
+//! 기본 테스트에서는 앱 종료와 셸 시작이 겹치는 경우만 확인한다. 장시간 측정은 직접 실행한다.
 //!
 //! ```text
 //! cargo test -p mast-core --release --test soak_windows -- --ignored --nocapture
@@ -35,7 +35,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use mast_core::osc::OscEvent;
-use mast_core::session::{Delivery, PtySession, SessionOptions, SessionSink, SpawnSpec};
+use mast_core::session::{
+    Delivery, PtySession, SessionManager, SessionOptions, SessionSink, SpawnSpec,
+};
 
 /// 한 사이클의 `on_exit` 대기 상한. 넘기면 세션이 느린 게 아니라 걸린 것이므로
 /// 행(hang)으로 두지 않고 테스트를 실패시킨다 — soak 는 밤새 돌 수도 있어서, 걸린
@@ -215,19 +217,52 @@ fn spec(mode: Mode, long_lived: bool) -> SpawnSpec {
     }
 }
 
-fn run_cycle(cfg: &Config, kind: Kind, cycle: u32) {
+fn event_sink() -> (Box<SoakSink>, Receiver<Ev>) {
     let (tx, rx) = mpsc::channel();
-    let long_lived = !matches!(kind, Kind::NaturalExit);
     let sink = SoakSink {
         tx,
         saw_output: AtomicBool::new(false),
     };
-    let session = PtySession::spawn(
-        spec(cfg.mode, long_lived),
-        Box::new(sink),
-        SessionOptions::default(),
-    )
-    .unwrap_or_else(|err| panic!("cycle {cycle}: PtySession::spawn failed: {err}"));
+    (Box::new(sink), rx)
+}
+
+#[test]
+fn shutdown_waits_for_a_starting_shell() {
+    let sessions = SessionManager::new();
+    let (done, closed) = mpsc::channel();
+    let (sink, events) = event_sink();
+
+    let result = std::thread::scope(|scope| {
+        sessions.create(spec(Mode::Cmd, true), SessionOptions::default(), |_| {
+            // 셸이 등록되기 전에 앱을 닫는다. 이때 shutdown이 반환하면 셸이 남을 수 있다.
+            scope.spawn(|| {
+                sessions.shutdown();
+                done.send(()).unwrap();
+            });
+            assert_eq!(
+                closed.recv_timeout(Duration::from_millis(300)),
+                Err(RecvTimeoutError::Timeout)
+            );
+            sink
+        })
+    });
+
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("shut down during spawn"));
+    assert!(sessions.ids().is_empty());
+    assert!(matches!(
+        events.recv_timeout(EXIT_TIMEOUT),
+        Err(RecvTimeoutError::Disconnected)
+    ));
+}
+
+fn run_cycle(cfg: &Config, kind: Kind, cycle: u32) {
+    let (sink, rx) = event_sink();
+    let long_lived = !matches!(kind, Kind::NaturalExit);
+    let session = PtySession::spawn(spec(cfg.mode, long_lived), sink, SessionOptions::default())
+        .unwrap_or_else(|err| panic!("cycle {cycle}: PtySession::spawn failed: {err}"));
 
     let mut exited = false;
     match kind {

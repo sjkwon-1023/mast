@@ -26,9 +26,13 @@ import { IS_MAC } from "./platform";
 // | `Ctrl+1`~`9` / `Alt+1`~`9` | 워크스페이스 전환 (사이드바 순서 1-based) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Alt+Shift+↑/↓/←/→` · `Ctrl+Alt+↑/↓/←/→` | pane 포커스 이동 (기하학적 인접). `Ctrl+Shift+방향키`는 가로채지 않는다 — 편집기의 단어 선택 몫 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 활성 pane 의 탭 순환 (다음/이전, 끝에서 순환) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
+// | `Alt+Shift+L` (macOS `⌘⇧L`) | 워크스페이스를 가로질러 직전에 사용한 열린 탭으로 이동 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
+// | `Alt+Shift+Z` (macOS `⌘⇧Enter`) | 현재 패널 최대화 및 원래 분할 복귀 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
+// | `Alt+Shift+I` (macOS `⌘⇧I`) | 모든 워크스페이스의 입력 대기 목록 열기 및 닫기 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Alt+Shift+U` (macOS `⌘⇧U`; `Ctrl+Shift+U` 는 터미널 몫) | 다음 대기 탭으로 이동 — 터미널이 running 이고 needsInput 인 탭을 현재 위치 다음부터 원형으로 찾아 연다 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Alt+Shift+F` (macOS `⌘F`; `Ctrl+Shift+F` 는 터미널 몫) | 활성 pane 의 살아 있는 터미널에서 찾기 줄을 연다 (다시 누르면 닫는다). 보이는 탭이 터미널이 아니면 찾기 줄 대신 상태 줄로 알린다 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+W` / `Alt+Shift+W` | 활성 pane 의 활성 탭 닫기 (뷰어 탭 포함) | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
+// | `Alt+Shift+R` (macOS `⌘⇧T`) | 최근 닫은 탭 다시 열기 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+T` / `Alt+Shift+T` | 활성 pane 에 새 터미널 탭 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+B` / `Alt+Shift+B` | 활성 pane 에 새 폴더 탐색 탭 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
 // | `Ctrl+Shift+D` | 활성 pane 상하 분할 + 터미널 탭 | shared/keys.ts 판정 + app/navigation/actions.ts window keydown capture |
@@ -114,6 +118,7 @@ export type KeyAction =
   | { type: "cycleTab"; delta: 1 | -1 }
   /** 활성 pane 의 활성 탭 닫기 — 종류 무관(뷰어 탭 포함), 탭 × 버튼과 같은 명령. */
   | { type: "closeTab" }
+  | { type: "reopenClosedTab" }
   /** 활성 pane 에 새 탭 — kind 는 NewTab 의 종류 이름을 그대로 쓴다. */
   | { type: "newTab"; kind: "terminal" | "folderBrowser" }
   /** 활성 pane 분할 + 새 터미널 탭 (원자 SplitPane — 헤더 분할 아이콘과 동일). */
@@ -142,6 +147,9 @@ export type KeyAction =
   | { type: "toggleNotepad" }
   /** 다음 대기 탭으로 이동 (`Alt+Shift+U` · `⌘⇧U`) — 후보 선택과 탭 열기는 글루(actions.ts) 몫이다. */
   | { type: "nextNeedsInputTab" }
+  | { type: "toggleInbox" }
+  | { type: "togglePaneMaximize" }
+  | { type: "lastUsedTab" }
   /** 활성 pane 의 터미널 찾기 줄 토글 (`Alt+Shift+F` · `⌘F`) — 대상 해석과 상태 줄 안내는 글루(actions.ts) 몫이다. */
   | { type: "toggleTerminalSearch" }
   /** 단축키·`mast` 명령 안내 창 토글 (`Alt+Shift+/` · `⌘/`) — 창의 열림·닫힘과 포커스는 features/shortcut-help 가 맡는다. */
@@ -231,8 +239,12 @@ function macKeyAction(spec: KeySpec): KeyAction | null {
   }
   const letter = spec.key.toLowerCase();
   if (spec.shift && letter === "u") return { type: "nextNeedsInputTab" };
+  if (spec.shift && letter === "i") return { type: "toggleInbox" };
+  if (spec.shift && letter === "enter") return { type: "togglePaneMaximize" };
+  if (spec.shift && letter === "l") return { type: "lastUsedTab" };
   if (!spec.shift && letter === "f") return { type: "toggleTerminalSearch" };
   if (!spec.shift && letter === "/") return { type: "toggleShortcutHelp" };
+  if (spec.shift && letter === "t") return { type: "reopenClosedTab" };
   for (const def of Object.values(MAC_KEYS)) {
     if (spec.shift === def.shift && (letter === def.letter || letter === def.shifted)) return def.action();
   }
@@ -359,9 +371,13 @@ function windowsKeyAction(spec: KeySpec): KeyAction | null {
     // 걸리지 않고 각자의 소유자에게 그대로 흘러간다.
     const letter = spec.key.toLowerCase();
     if (spec.alt && letter === "d") return { type: "splitPaneAuto" };
+    if (spec.alt && letter === "r") return { type: "reopenClosedTab" };
     // 대기 탭 이동은 Alt+Shift 만이다. CTRL_SHIFT_KEYS 에 넣으면 Ctrl+Shift 별칭까지 붙으므로
     // 여기서 alt 로 한정하고, Ctrl+Shift+U 는 터미널로 보낸다.
     if (spec.alt && letter === "u") return { type: "nextNeedsInputTab" };
+    if (spec.alt && letter === "i") return { type: "toggleInbox" };
+    if (spec.alt && letter === "z") return { type: "togglePaneMaximize" };
+    if (spec.alt && letter === "l") return { type: "lastUsedTab" };
     // 찾기도 같은 이유로 Alt+Shift 만 받는다. Ctrl+Shift+F 는 터미널(PTY) 몫이다.
     if (spec.alt && letter === "f") return { type: "toggleTerminalSearch" };
     // 안내 창도 Alt+Shift 만 받는다. `?` 는 같은 `/` 키를 Shift 로 누른 결과다.

@@ -164,6 +164,7 @@ function viewerKind(kind: TabKind): ViewerKind | null {
 export function planViewerSync(
   aliveViewerTabs: Iterable<TabId>,
   snapshot: StateSnapshot,
+  existing: ReadonlySet<TabId> = existingTabIds(snapshot),
 ): ViewerSyncPlan {
   const alive = new Set<TabId>(aliveViewerTabs);
   const state = snapshot.state;
@@ -182,10 +183,6 @@ export function planViewerSync(
       }
     }
   }
-
-  // 탭 실존 판정은 스냅샷 **전체** 스캔이다 — 비활성 워크스페이스로 옮겨간
-  // 탭도 "남아 있는" 탭이라 flush 대상이다.
-  const existing = existingTabIds(snapshot);
 
   const dispose: ViewerDispose[] = [];
   for (const tab of alive) {

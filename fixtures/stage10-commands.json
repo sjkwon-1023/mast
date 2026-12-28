@@ -52,5 +52,6 @@
     "type": "createTab",
     "pane": 2,
     "tab": { "type": "imageViewer", "path": "/home/dev/code/mast/shots/a.png" }
-  }
+  },
+  { "type": "reopenClosedTab" }
 ]

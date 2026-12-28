@@ -431,6 +431,7 @@ const QUERY_KIND_LIST_TABS: &str = "list-tabs";
 #[derive(Debug, PartialEq, Eq)]
 enum QueryRoute<'a> {
     Browser(&'a str),
+    Delivery(&'a str),
     Presentation(&'a str),
     Read(&'a str),
     ListTabs,
@@ -440,6 +441,8 @@ enum QueryRoute<'a> {
 fn query_route(kind: &str) -> QueryRoute<'_> {
     if let Some(payload) = kind.strip_prefix("browser:") {
         QueryRoute::Browser(payload)
+    } else if let Some(payload) = kind.strip_prefix("delivery:") {
+        QueryRoute::Delivery(payload)
     } else if let Some(payload) = kind.strip_prefix(presentation::KIND_PREFIX) {
         QueryRoute::Presentation(payload)
     } else if let Some(payload) = kind.strip_prefix("read:") {
@@ -537,6 +540,17 @@ fn deliver_query(app: &AppHandle, requester: SessionId, kind: &str, reply_b64: &
                 _ => {
                     let _ = write_reply_file(distro, &reply_path, br#"{"error":{"code":"too_large","message":"Browser response exceeds 24 MiB"}}"#);
                 }
+            }
+            return;
+        }
+        if let QueryRoute::Delivery(payload) = query_route(&kind) {
+            let Some(state) = app.try_state::<AppState>() else { return };
+            let distro = requester_tab_and_distro(state.dispatcher.lock().unwrap().state(), requester).1;
+            let body = mast_core::command::delivery::answer(
+                &state.dispatcher, &state.sessions, requester, payload, request_received,
+            );
+            if let Err(err) = write_reply_file(distro, &reply_path, body.as_bytes()) {
+                winlog!("delivery reply for session {requester} failed: {err}");
             }
             return;
         }
@@ -922,6 +936,9 @@ mod tests {
     fn each_query_kind_reaches_its_own_handler() {
         assert_eq!(query_route("list-tabs"), QueryRoute::ListTabs);
         assert_eq!(query_route("browser:e30="), QueryRoute::Browser("e30="));
+        assert_eq!(query_route("delivery:e30="), QueryRoute::Delivery("e30="));
+        assert_eq!(query_route("delivery"), QueryRoute::Unknown);
+        assert_eq!(query_route("delivery-more:e30="), QueryRoute::Unknown);
         assert_eq!(
             query_route("presentation:e30="),
             QueryRoute::Presentation("e30=")

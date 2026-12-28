@@ -3,8 +3,11 @@
 
 #[cfg(windows)]
 mod release;
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) mod resume;
 
 use std::cell::Cell;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -468,7 +471,14 @@ impl SessionHost for TauriHost {
     fn release_tabs(&self, tabs: &[TabId], distro: Option<&str>) {
         wintrace!("release: {} closed tab(s)", tabs.len());
         release_records(Arc::clone(&self.records), tabs);
-        release_tab_files(tabs, distro);
+        release_tab_files(tabs, distro, None);
+    }
+
+    fn release_closed_tab(&self, tab: TabId, distro: Option<&str>) -> Option<Receiver<String>> {
+        let (tx, rx) = mpsc::channel();
+        release_records(Arc::clone(&self.records), &[tab]);
+        release_tab_files(&[tab], distro, Some(tx));
+        Some(rx)
     }
 }
 
@@ -595,23 +605,23 @@ fn release_records(records: Arc<RecordStore>, tabs: &[TabId]) {
 /// 사고의 모양이었다 (ADR-0010 개정).
 ///
 /// **호출은 Dispatcher lock 아래다** (이 파일 모듈 doc) — 그래서 왕복을 분리 스레드로
-/// 넘기고 즉시 돌아온다. 결과는 로그로만 쓴다 — 실패해도 사용자가 할 수 있는 일이
-/// 없다. 앱이 이 직후 종료하면 삭제가 통째로 유실되는 창도 남는데, 둘 다 부팅 시
+/// 넘기고 즉시 돌아온다. 개별 닫기만 같은 왕복에서 재개 힌트를 읽는다.
+/// 앱이 이 직후 종료하면 삭제가 통째로 유실되는 창도 남는데, 이는 부팅 시
 /// sweep 이 덮을 자리다 (백로그, ADR-0013 "Consequences").
 #[cfg(windows)]
-fn release_tab_files(tabs: &[TabId], distro: Option<&str>) {
+fn release_tab_files(tabs: &[TabId], distro: Option<&str>, hint: Option<Sender<String>>) {
     use std::os::windows::process::CommandExt;
 
     // PowerShell 탭은 WSL 쪽 셸 파일을 만들지 않으므로 wsl.exe 를 띄우지 않는다 (ADR-0037 결정 6). 대신 탭 스크립트와
     // agy 훅이 Windows 쪽에 남긴 파일을 지운다.
     if powershell_mode() {
-        release_powershell_tab_files(tabs);
+        release_powershell_tab_files(tabs, hint);
         return;
     }
     // 콘솔 창 억제 — boot.rs·commands.rs 의 wsl.exe 호출과 같은 플래그다.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let script = release::release_script(tabs.iter().map(|tab| tab.0));
+    let script = release::release_script(tabs.iter().map(|tab| tab.0), hint.is_some());
     let distro = resolve_distro(distro.map(str::to_string));
     let count = tabs.len();
     let spawned = std::thread::Builder::new()
@@ -623,13 +633,21 @@ fn release_tab_files(tabs: &[TabId], distro: Option<&str>) {
             }
             // `--exec` 인 이유는 spawn_spec 과 같다 — 명령이 배포판 기본 셸을 한 번
             // 더 거치면 스크립트가 다른 문법으로 평가된다.
-            let status = cmd
-                .arg("--exec")
+            cmd.arg("--exec")
                 .arg("bash")
                 .arg("-c")
                 .arg(&script)
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
+                .creation_flags(CREATE_NO_WINDOW);
+            let status = if let Some(tx) = hint {
+                cmd.output().map(|out| {
+                    if let Some(line) = resume::command(&out.stdout) {
+                        let _ = tx.send(line);
+                    }
+                    out.status
+                })
+            } else {
+                cmd.status()
+            };
             match status {
                 Ok(status) if status.success() => {}
                 Ok(status) => {
@@ -646,7 +664,7 @@ fn release_tab_files(tabs: &[TabId], distro: Option<&str>) {
 /// PowerShell 탭이 `%USERPROFILE%\.mast` 아래에 남기는 파일을 지운다. 로컬 디스크지만 호출이 Dispatcher lock
 /// 아래라([`release_tab_files`]) 스레드로 넘긴다. 실패는 로그로만 쓴다.
 #[cfg(windows)]
-fn release_powershell_tab_files(tabs: &[TabId]) {
+fn release_powershell_tab_files(tabs: &[TabId], hint: Option<Sender<String>>) {
     let state = match user_profile() {
         Ok(profile) => std::path::PathBuf::from(profile).join(".mast"),
         Err(err) => {
@@ -658,6 +676,9 @@ fn release_powershell_tab_files(tabs: &[TabId]) {
     let spawned = std::thread::Builder::new()
         .name("mast-release-tabs".to_string())
         .spawn(move || {
+            if let ([tab], Some(tx)) = (tabs.as_slice(), hint) {
+                resume::read_native(&state, tab.0, tx);
+            }
             let resume_names: Vec<String> = std::fs::read_dir(state.join("resume"))
                 .map(|entries| {
                     entries
@@ -707,11 +728,11 @@ fn powershell_tab_files(
 /// unix 개발 실행에는 지울 것이 없다 — `spawn_spec` 이 탭별 `HISTFILE` 을 물리지
 /// 않으므로(그 함수 주석) 탭 전용 파일 자체가 만들어지지 않는다.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn release_tab_files(_tabs: &[TabId], _distro: Option<&str>) {}
+fn release_tab_files(_tabs: &[TabId], _distro: Option<&str>, _hint: Option<Sender<String>>) {}
 
 #[cfg(target_os = "macos")]
-fn release_tab_files(tabs: &[TabId], _distro: Option<&str>) {
-    crate::platform::macos::release_tab_files(tabs);
+fn release_tab_files(tabs: &[TabId], _distro: Option<&str>, hint: Option<Sender<String>>) {
+    crate::platform::macos::release_tab_files(tabs, hint);
 }
 
 /// 스폰 명령 구성 테스트 — Windows 대상에서만 성립하는 argv 계약이라 그 타깃에서만

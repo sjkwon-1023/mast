@@ -75,6 +75,8 @@ def handle(chunk):
         reply = spec["replies"].get(kind.decode())
         if reply is None:
             return
+        if kind == b"delivery" and "__REQUEST_ID__" in reply:
+            reply = reply.replace("__REQUEST_ID__", queries[-1]["request"]["id"])
         path = pathlib.Path(base64.b64decode(fields[3]).decode())
         partial = path.with_name(path.name + ".partial")
         partial.write_text(reply)
@@ -151,6 +153,51 @@ function viaPty(argv: string[], home: string, options: { env?: Record<string, st
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout);
 }
+
+describe("작업 전달 확인", () => {
+  it("잘못된 인자나 제어 문자는 송신 전에 거부한다", () => {
+    assertions(`
+for argv in [
+    ["send", "--receipt", "#4"], ["send", "--receipt", "#4", ""],
+    ["send", "--receipt", "#4x", "task"], ["send", "--receipt", "x;y", "task"],
+    ["send", "--receipt", "-l", "#4", "task"],
+    ["send", "--receipt", "#4", "one\\ntwo"],
+    ["send", "--receipt", "#4", "x" * 24577],
+    ["receipt", "other"], ["ack"], ["ack", "123456abcdef", "가" * 342],
+    ["ack", "123456abcdef", "a\\x1b[2J"],
+]:
+    out = run_main(argv)
+    assert out["status"] == 2 and out["sent"] == 0, (argv[:2], out)
+`, { MAST: "1" });
+  });
+
+  it("회신을 못 받은 경우 요청 번호를 알려주고 다시 보내지 않는다", () => {
+    const outcome = inProcess(`
+def missing(sequence):
+    sent.append(sequence)
+    paths.append(base64.b64decode(sequence[:-1].split(b";")[3]).decode())
+    raise TimeoutError("no reply")
+b._write_terminal = missing
+print(json.dumps(run_main(["send", "--receipt", "#4", "한글"])))
+`, { MAST: "1" });
+    const error = JSON.parse(outcome.stderr).error;
+    expect(outcome).toMatchObject({ status: 1, sent: 1, stdout: "", replyDirRemoved: true });
+    expect(error.id).toMatch(/^[0-9a-f]{12}$/);
+    expect(error.code).toBe("timeout");
+    expect(error.message).toContain(`mast receipt ${error.id}`);
+  });
+
+  it("대상이 없거나 응답 번호가 다르면 성공으로 처리하지 않는다", () => {
+    const noMatch = inProcess(reply(JSON.stringify({ error: { code: "no_match", message: "No target" } })) +
+      'print(json.dumps(run_main(["send", "--receipt", "#42", "작업"])))', { MAST: "1" });
+    expect(noMatch.status).toBe(1);
+    expect(JSON.parse(noMatch.stderr).error.code).toBe("no_match");
+    const mismatch = inProcess(reply(JSON.stringify({ result: { id: "aaaaaaaaaaaa", delivery: "written" } })) +
+      'print(json.dumps(run_main(["receipt", "bbbbbbbbbbbb"])))', { MAST: "1" });
+    expect(mismatch.status).toBe(1);
+    expect(mismatch.sent).toBe(1);
+  });
+});
 
 describe("presentation CLI parsing and request shape", () => {
   it("parses the three commands, both placements, -- and dash-prefixed names", () => {
@@ -580,6 +627,33 @@ linuxSuite("Mast CLI through a pseudo-terminal", () => {
     expect(outcome.status).toBe(2);
     expect(outcome.stderr).toContain("usage: mast open [--pane ID | --split ID right|down] [--] <path>");
     expect(outcome.queries).toEqual([]);
+  });
+
+  it("설치된 CLI가 전송과 조회, 회신을 각각 한 번의 질의로 처리한다", () => {
+    const { home, cli } = installedHome("delivery");
+    const env = { MAST: "1", MAST_TAB: "7" };
+    const response = (result: unknown) => ({ delivery: JSON.stringify({ result }) });
+    const written = { id: "__REQUEST_ID__", from: 7, to: 42, delivery: "written", acknowledged: false, reply: null };
+    const send = viaPty(["bash", cli, "send", "--receipt", "#42", "변경점", "검토"], home, { env, replies: response(written) });
+    expect(send.status, send.stderr).toBe(0);
+    const { id } = JSON.parse(send.stdout);
+    expect(id).toMatch(/^[0-9a-f]{12}$/);
+    expect(send.sends).toEqual([]);
+    expect(send.queries).toEqual([{ kind: "delivery", request: { action: "send", id, target: "#42", text: "변경점 검토" } }]);
+    const result = { ...written, id, acknowledged: true, reply: "검토 완료" };
+    const ack = viaPty(["bash", cli, "ack", id, "검토", "완료"], home, {
+      env: { ...env, MAST_TAB: "42" }, replies: response(result),
+    });
+    expect(ack.status, ack.stderr).toBe(0);
+    expect(ack.queries).toEqual([{ kind: "delivery", request: { action: "ack", id, reply: "검토 완료" } }]);
+    expect(ack.sends).toEqual([]);
+    const status = viaPty(["bash", cli, "receipt", id], home, { env, replies: response(result) });
+    expect(status.queries).toEqual([{ kind: "delivery", request: { action: "receipt", id } }]);
+    expect(JSON.parse(status.stdout)).toEqual(result);
+    const list = viaPty(["bash", cli, "receipt"], home, { env, replies: response({ receipts: [result] }) });
+    expect(JSON.parse(list.stdout)).toEqual({ receipts: [result] });
+    const mixed = viaPty(["bash", cli, "send", "-l", "--receipt", "#42", "no"], home, { env });
+    expect(mixed).toMatchObject({ status: 2, sends: [], queries: [] });
   });
 
   it("keeps the ls and send contracts in the assembled CLI", () => {

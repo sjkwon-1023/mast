@@ -29,6 +29,7 @@ export type SaveOutcome =
 /** 메모장 초안 sessionStorage 슬롯 — WebView 자동 리로드 안전망이다 (D03).
  *  부팅 배선이 뷰 모듈을 import하지 않고 미완료 백업 존재만 확인할 수 있게 여기 둔다. */
 export const NOTEPAD_DRAFT_KEY = "mast.notepadDraft";
+export const REVIEW_DRAFT_KEY = "mast.reviewDrafts.v1";
 
 /** `NOTEPAD_DRAFT_KEY` 한 슬롯의 스키마. scope별 맵을 만들지 않는다.
  *  base = 마지막으로 확인한 디스크 원문, text = 최신 수락 입력,
@@ -190,6 +191,7 @@ export type Command =
   | { type: "createTab"; pane: PaneId; tab: NewTab }
   | { type: "activateTab"; tab: TabId }
   | { type: "closeTab"; tab: TabId }
+  | { type: "reopenClosedTab" }
   /** 같은 워크스페이스의 pane 안 before 앞으로 옮긴다. before null 은 맨 뒤다. */
   | { type: "moveTab"; tab: TabId; pane: PaneId; before: TabId | null }
   /** folderBrowser 탭의 경로 변경 — 탐색도 dispatcher 를 경유한다.
@@ -246,6 +248,7 @@ export type CommandOutput =
     }
   /** session 은 terminal 탭이면 스폰된 PTY 세션 id, 뷰어 탭이면 null. */
   | { type: "tabCreated"; tab: TabId; session: SessionId | null }
+  | { type: "tabReopened"; tab: TabId; session: SessionId | null; resume: string | null }
   /** presentViewer 결과. active 는 새 탭이 자기 pane 의 활성 탭인지 — 활성 pane 에
    *  활성 탭이 있으면 뒤에 쌓기만 하므로 false 다. */
   | {
@@ -294,6 +297,7 @@ export interface LayoutTab {
 export type CommandError =
   | { type: "unknownTarget"; target: string }
   | { type: "lastPane" }
+  | { type: "noClosedTab" }
   | { type: "spawnFailed"; message: string }
   | { type: "invalidRatio"; ratio: number }
   /** 대상 탭의 종류가 이 명령을 받을 수 없다 — navigateFolder 는 folderBrowser

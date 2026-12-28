@@ -15,6 +15,7 @@ import type { CommandError } from "./types";
 const COMMAND_ERROR_TYPES: Record<CommandError["type"], true> = {
   unknownTarget: true,
   lastPane: true,
+  noClosedTab: true,
   spawnFailed: true,
   invalidRatio: true,
   kindMismatch: true,
@@ -58,6 +59,8 @@ export function formatCommandError(e: unknown): string {
         return `Target not found: ${e.target} (stale id?)`;
       case "lastPane":
         return "Cannot close the last pane of a workspace";
+      case "noClosedTab":
+        return "No recently closed tabs";
       case "spawnFailed":
         // 한 줄 요약 계약 — 멀티라인 스폰 에러는 공백으로 접는다.
         return `Shell spawn failed: ${e.message.replace(/\s+/g, " ").trim()}`;

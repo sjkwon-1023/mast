@@ -1,7 +1,7 @@
 /// 설치 스크립트 버전. 마커 파일명(`~/.mast/.setup-v<N>`)에 들어가므로, 스크립트
 /// 내용을 바꿔 기존 사용자에게도 다시 깔아야 할 때 이 값을 올리면 된다 (마커가
 /// 달라져 전원 재실행). 스크립트 본문의 `@SETUP_VERSION@` 자리에 치환된다.
-pub(super) const SETUP_VERSION: u32 = 31;
+pub(super) const SETUP_VERSION: u32 = 32;
 
 /// 설치 스크립트 heredoc 에 통째로 들어가는 레포 파일들: (자리표시자, heredoc 종결 줄, 내용).
 ///
@@ -1298,6 +1298,9 @@ usage:
   mast ls                            list tabs in this workspace: TAB, TITLE, WORKSPACE, STATUS, AGENT, COMMAND
   mast read [--lines N] <target>     print the last lines of another tab's screen (off until paneRead is on)
   mast send [-l] <target> <text...>  type text into another pane (-l: pre-fill, do not submit)
+  mast send --receipt <target> <text...>  send one agent task with a request ID and reply instructions
+  mast receipt [ID]                  check delivery and replies for this terminal session
+  mast ack ID [result...]            acknowledge a task from its receiving tab
   mast id                            print this tab's id ($MAST_TAB)
   mast update                        update mast on Windows via its installer script
   mast config                        show saved app settings and configuration commands
@@ -1309,8 +1312,8 @@ against tab titles instead, which is less stable: a prompt hook may rewrite a ti
 prompt. '*' in the TAB column marks your own tab, and send never delivers to it.
 
 COMMAND is read from /proc in this distro: '-' means the tab sits at its shell prompt, '?'
-means its shell is out of reach (another WSL distro, a Windows shell). send is silent — it
-never reports back, so 'ls' is how you check that the target exists.
+means its shell is out of reach (another WSL distro, a Windows shell). Plain send is silent.
+With --receipt, written means Mast wrote the text and Enter. Only the receiving session can acknowledge.
 MAST_USAGE_EOF
 }
 
@@ -1678,9 +1681,17 @@ case "${1:-}" in
     exec python3 "$HOME/.mast/bin/mast-config.py" "$@"
     ;;
   browser) shift; exec python3 "$HOME/.mast/bin/mast-browser.py" "$@" ;;
-  layout|open|diff|read) exec python3 "$HOME/.mast/bin/mast-presentation.py" "$@" ;;
+  layout|open|diff|read|receipt|ack) exec python3 "$HOME/.mast/bin/mast-presentation.py" "$@" ;;
   ls) shift; cmd_ls "$@" ;;
-  send) shift; cmd_send "$@" ;;
+  send)
+    if [ "${2:-}" = --receipt ]; then
+      exec python3 "$HOME/.mast/bin/mast-presentation.py" "$@"
+    fi
+    if [[ "${2:-}" = -l || "${2:-}" = --literal ]] && [ "${3:-}" = --receipt ]; then
+      echo 'mast: --receipt cannot be combined with -l' >&2
+      exit 2
+    fi
+    shift; cmd_send "$@" ;;
   id) shift; cmd_id "$@" ;;
   update) shift; cmd_update "$@" ;;
   -h|--help|help) usage ;;

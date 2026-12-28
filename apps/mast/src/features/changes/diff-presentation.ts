@@ -3,6 +3,8 @@ export type DiffTone = "context" | "added" | "removed" | "meta" | "gap";
 export interface DiffRun {
   tone: DiffTone;
   text: string;
+  rows: number;
+  firstLine?: number;
 }
 
 export interface DiffPresentation {
@@ -24,14 +26,14 @@ type BodyKind = "context" | "added" | "removed" | "marker";
 
 type BodyEntry = {
   kind: Exclude<BodyKind, "marker">;
+  oldLine: number;
+  newLine: number;
   raw: string;
   markers: string[];
 };
 
-type Hunk = {
+type Hunk = HunkRange & {
   header: string;
-  oldCount: number;
-  newCount: number;
   oldSeen: number;
   newSeen: number;
   entries: BodyEntry[];
@@ -50,6 +52,8 @@ type ParsedPatch = {
 };
 
 type HunkRange = {
+  oldStart: number;
+  newStart: number;
   oldCount: number;
   newCount: number;
 };
@@ -79,13 +83,15 @@ function sourceLines(text: string): { lines: SourceLine[]; capped: boolean } {
   return { lines, capped: start < text.length };
 }
 
-function appendRun(runs: DiffRun[], tone: DiffTone, text: string): void {
+function appendRun(runs: DiffRun[], tone: DiffTone, text: string, firstLine?: number): void {
   if (text.length === 0) return;
   const previous = runs[runs.length - 1];
-  if (previous?.tone === tone) {
+  const rows = tone === "gap" ? text.length : 1;
+  if (previous?.tone === tone && (previous.firstLine === undefined) === (firstLine === undefined)) {
     previous.text += text;
+    previous.rows += rows;
   } else {
-    runs.push({ tone, text });
+    runs.push({ tone, text, rows, firstLine });
   }
 }
 
@@ -110,7 +116,8 @@ function parseHunkHeader(body: string): HunkRange | null {
     return null;
   }
   if (oldCount === 0 && newCount === 0) return null;
-  return { oldCount, newCount };
+  if (!Number.isSafeInteger(oldStart + oldCount) || !Number.isSafeInteger(newStart + newCount)) return null;
+  return { oldStart, newStart, oldCount, newCount };
 }
 
 function isCombinedHeader(body: string): boolean {
@@ -219,7 +226,11 @@ function parsePatch(lines: SourceLine[]): ParsedPatch {
         malformed = true;
         break;
       }
-      hunk.entries.push({ kind, raw: line.raw, markers: [] });
+      hunk.entries.push({
+        kind, raw: line.raw, markers: [],
+        oldLine: hunk.oldStart + hunk.oldSeen,
+        newLine: hunk.newStart + hunk.newSeen,
+      });
       hunk.oldSeen += oldIncrement;
       hunk.newSeen += newIncrement;
       index += 1;
@@ -239,8 +250,7 @@ function parsePatch(lines: SourceLine[]): ParsedPatch {
     if (range !== null) {
       hunk = {
         header: line.raw,
-        oldCount: range.oldCount,
-        newCount: range.newCount,
+        ...range,
         oldSeen: 0,
         newSeen: 0,
         entries: [],
@@ -288,13 +298,13 @@ function renderChangeBlock(entries: BodyEntry[], before: DiffRun[], after: DiffR
     if (oldEntry === undefined) {
       appendRun(before, "gap", "\n");
     } else {
-      appendRun(before, "removed", oldEntry.raw);
+      appendRun(before, "removed", oldEntry.raw, oldEntry.oldLine);
       for (const marker of oldEntry.markers) appendRun(before, "context", marker);
     }
     if (newEntry === undefined) {
       appendRun(after, "gap", "\n");
     } else {
-      appendRun(after, "added", newEntry.raw);
+      appendRun(after, "added", newEntry.raw, newEntry.newLine);
       for (const marker of newEntry.markers) appendRun(after, "context", marker);
     }
     const oldMarkers = oldEntry?.markers.length ?? 0;
@@ -317,15 +327,16 @@ function renderComparison(events: Event[]): Pick<DiffPresentation, "before" | "a
       continue;
     }
 
-    appendRun(before, "meta", event.header);
-    appendRun(after, "meta", event.header);
+    // 파일 헤더만 한 번 접어 보여줄 수 있도록 각 hunk의 시작은 별도 블록으로 둔다.
+    before.push({ tone: "meta", text: event.header, rows: 1 });
+    after.push({ tone: "meta", text: event.header, rows: 1 });
     const changes: BodyEntry[] = [];
     for (const entry of event.entries) {
       if (entry.kind === "context") {
         renderChangeBlock(changes, before, after);
         changes.length = 0;
-        appendRun(before, "context", entry.raw);
-        appendRun(after, "context", entry.raw);
+        appendRun(before, "context", entry.raw, entry.oldLine);
+        appendRun(after, "context", entry.raw, entry.newLine);
         for (const marker of entry.markers) {
           appendRun(before, "context", marker);
           appendRun(after, "context", marker);
