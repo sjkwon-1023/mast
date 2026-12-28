@@ -446,14 +446,14 @@ linuxSuite("provisioning script (setup_script() as streamed into bash -s)", { ti
     expect(distro.log()).toContain(FULL_RUN_LOG);
   });
 
-  it("v31에서 갱신할 때 기존 CLI와 훅, 전송 확인 도우미를 교체한다", () => {
+  it.each([31, 32])("v%i에서 갱신할 때 기존 CLI와 훅, 전송 확인 도우미를 교체한다", (oldVersion) => {
     const distro = new Distro();
     expect(distro.run().status).toBe(0);
-    renameSync(distro.path(".mast", `.setup-v${VERSION}`), distro.path(".mast", ".setup-v31"));
+    renameSync(distro.path(".mast", `.setup-v${VERSION}`), distro.path(".mast", `.setup-v${oldVersion}`));
     const installed = ["mast", "mast-agent-hook.py", "mast-browser.py", "mast-presentation.py"].map((name) => {
       const path = distro.path(".mast", "bin", name);
       const contents = readFileSync(path, "utf8");
-      writeFileSync(path, "# v31\n");
+      writeFileSync(path, `# v${oldVersion}\n`);
       return { path, contents };
     });
 
@@ -1973,6 +1973,7 @@ linuxSuite("mast update (WSL CLI and the Windows PowerShell handoff)", { timeout
 
     const help = spawnSync(tools.bash, [cli, "--help"], { env, encoding: "utf8", timeout: 10_000 });
     expect(help.stdout).toContain("\n  mast read [--lines N] <target>");
+    expect(help.stdout).toContain("\n  mast send --agent <target> <text...>");
 
     const usage = spawnSync(tools.bash, [cli, "read", "--lines", "1001", "#1"], { env, encoding: "utf8", timeout: 10_000 });
     expect(usage.status).toBe(2);

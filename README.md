@@ -175,9 +175,19 @@ completely and open it again** (`Ctrl+Shift+R` is not enough). Quitting ends run
 processes, so finish your work first. `paneRead` is the exception: it applies to the next `mast read`.
 [All settings](docs/SETTINGS.md).
 
+## 에이전트와 대화하기
+
+WSL과 macOS에서 `mast ls`로 같은 워크스페이스의 탭과 실행 중인 CLI를 확인합니다. Codex처럼 붙여넣기 구분자(bracketed paste)를 지원하는 에이전트에는 질문과 답변을 직접 보낼 수 있습니다.
+
+```bash
+mast send --agent '#42' '검토를 마쳤습니다. 수정할 곳이 한 군데 있습니다.'
+```
+
+`--agent`는 본문을 붙여넣기로 감싸고 끝 표시 뒤에 Enter를 붙여 한 번에 보냅니다. 수신 쪽이 밀린 입력을 한꺼번에 읽어도 Enter가 본문에 섞이지 않습니다. 수신 여부는 확인하지 않습니다. 셸 명령이나 `/exit`은 일반 `mast send`로 보내고, 입력만 채울 때는 `-l`을 씁니다.
+
 ## 에이전트에 보낸 작업 확인
 
-WSL과 macOS에서 같은 워크스페이스의 **에이전트 탭**에 한 줄로 작업을 보낼 때 사용합니다. `--receipt`는 요청 번호와 회신 방법을 본문 앞에 붙입니다. 일반 셸에서 실행할 명령은 기존 `mast send`로 보냅니다.
+한 줄짜리 작업에 요청 번호와 회신 방법을 붙이고 전달 상태를 조회하려면 `--receipt`를 단독으로 사용합니다.
 
 ```bash
 mast send --receipt '#42' '변경점 검토해 줘'    # 보낸 탭에서 출력된 id 확인

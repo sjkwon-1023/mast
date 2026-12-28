@@ -22,6 +22,7 @@ mast ls
 TAB     TITLE  WORKSPACE  STATUS   AGENT       COMMAND
 #176 *  agent  mast       running  running     claude
 #181    build  mast       running  needsInput  npm run dev
+#195    main   mast       running  idle        codex
 #204    api    mast       running  idle        -
 ```
 
@@ -37,12 +38,17 @@ reaches only them — a tab in another workspace is unreachable by title and by 
 ## 2. Send
 
 ```bash
-mast send '#181' 'cargo test'     # text, then Enter (CR) as a second write, so the target runs it
-mast send -l '#181' 'cargo test'  # literal: pre-fills the prompt, runs nothing
+mast send --agent '#195' '검토를 마쳤습니다.'  # Codex에 직접 회신
+mast send '#204' 'cargo test'     # text, then Enter (CR) as a second write, so the target runs it
+mast send -l '#204' 'cargo test'  # literal: pre-fills the prompt, runs nothing
 ```
 
 Quote the target — `#` starts a comment in most shells. Everything after it is the text,
 joined with single spaces, so quote anything your own shell would expand.
+
+`mast ls`에서 받는 쪽이 Codex처럼 bracketed paste를 지원하는 세션인지 먼저 확인한다.
+질문과 답변, 완료 보고는 `--agent`로 직접 보낸다. 셸 명령과 `/exit`은 일반 전송을 쓴다.
+`--agent`는 `-l`이나 `--receipt`와 함께 쓰지 않는다. 답이 늦어도 재전송하거나 Enter를 따로 보내지 않는다.
 
 ## Rules
 
@@ -52,9 +58,10 @@ joined with single spaces, so quote anything your own shell would expand.
 | Your workspace only | Candidates stop at the workspace your own tab is in, and so does `mast ls`. An id from elsewhere resolves to nothing, exactly like an id that does not exist. |
 | Never yourself | Your own tab is excluded from the candidates either way. |
 | Live terminals only | An exited tab or a viewer tab is never a target, whatever its title. |
-| Raw bytes | The text reaches the target's stdin verbatim — no bracketed paste, no quoting, no interpretation. Enter is a CR sent as a **separate write** 200 ms after the text — in one write a TUI treats the burst as a paste and swallows the CR as a newline; `-l` sends no CR. |
-| Size | 32 KiB after decoding. Send a path, not a file. |
-| Silent | No reply, no acknowledgement, no error: success and failure look identical and the exit code is 0 either way. Failures are logged by the mast app, not by you. |
+| 일반 입력 | 원문을 보낸 뒤 200ms 후 Enter(CR)를 따로 보낸다. `-l`은 원문만 보낸다. |
+| `--agent` | 본문 앞뒤에 붙여넣기 구분자를 붙이고 Enter까지 한 번에 보낸다. 빈 본문과 ESC 문자는 거부한다. |
+| 크기 | WSL 32 KiB, macOS 24 KiB. `--agent`는 구분자와 Enter가 13바이트를 차지한다. 길면 파일 경로만 보낸다. |
+| 수신 | 일반 전송과 `--agent`의 종료 코드 0은 전달을 보장하지 않는다. 전달 확인이 필요할 때는 별도 옵션 `--receipt`를 쓴다. |
 
 Because sending is silent, check the target with `mast ls` first, and confirm the effect out
 of band when it matters — ask the user, or have the target pane report back the same way.

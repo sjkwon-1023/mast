@@ -1,7 +1,7 @@
 /// 설치 스크립트 버전. 마커 파일명(`~/.mast/.setup-v<N>`)에 들어가므로, 스크립트
 /// 내용을 바꿔 기존 사용자에게도 다시 깔아야 할 때 이 값을 올리면 된다 (마커가
 /// 달라져 전원 재실행). 스크립트 본문의 `@SETUP_VERSION@` 자리에 치환된다.
-pub(super) const SETUP_VERSION: u32 = 32;
+pub(super) const SETUP_VERSION: u32 = 33;
 
 /// 설치 스크립트 heredoc 에 통째로 들어가는 레포 파일들: (자리표시자, heredoc 종결 줄, 내용).
 ///
@@ -1274,7 +1274,7 @@ cat > "$CLI.tmp" <<'MAST_CLI_EOF'
 # mast — the command line of a pane running inside mast.
 #
 #   mast ls                            list the tabs mast has open
-#   mast send [-l] <target> <text...>  put text into another pane's terminal
+#   mast send [-l|--agent] <target> <text...>  put text into another pane's terminal
 #   mast id                            print this tab's id ($MAST_TAB)
 #   mast update                        update mast on Windows via its installer script
 #
@@ -1297,6 +1297,7 @@ usage:
                                      show the Git changes of a repository in a Mast viewer pane
   mast ls                            list tabs in this workspace: TAB, TITLE, WORKSPACE, STATUS, AGENT, COMMAND
   mast read [--lines N] <target>     print the last lines of another tab's screen (off until paneRead is on)
+  mast send --agent <target> <text...>  paste and submit a message to an agent (e.g. Codex)
   mast send [-l] <target> <text...>  type text into another pane (-l: pre-fill, do not submit)
   mast send --receipt <target> <text...>  send one agent task with a request ID and reply instructions
   mast receipt [ID]                  check delivery and replies for this terminal session
@@ -1370,41 +1371,50 @@ mast_emit() {
 }
 
 cmd_send() {
-  local submit=1
+  local mode=plain
   case "${1:-}" in
-    -l|--literal) submit=0; shift ;;
+    -l|--literal) mode=literal; shift ;;
+    --agent) mode=agent; shift ;;
     --) shift ;;
     -?*) printf 'mast: send: unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
 
-  # target + at least one word of text.
-  if [[ $# -lt 2 ]]; then
-    echo 'usage: mast send [-l] <target> <text...>' >&2
+  if [[ $# -lt 2 || ( "$mode" != plain && "$1" =~ ^(-l|--literal|--agent|--receipt)$ ) ]]; then
+    echo 'usage: mast send [-l|--agent] <target> <text...>' >&2
     exit 2
   fi
   local target="$1"
   shift
   local text="$*"
 
-  # ';' is the field separator of the escape sequence, so a target containing one could never
-  # match. Refuse it instead of emitting a send that cannot arrive.
-  case "$target" in
-    *';'*) echo 'mast: send: the target must not contain ";"' >&2; exit 2 ;;
-  esac
+  if [[ -z "$target" || "$target" == *';'* || "$target" == *[[:cntrl:]]* ]]; then
+    echo 'mast: send: target must be non-empty and contain no semicolons or control characters' >&2
+    exit 2
+  fi
+  if [[ "$mode" == agent ]]; then
+    if [[ ! "$text" =~ [^[:space:]] || "$text" == *$'\033'* ]]; then
+      echo 'mast: send --agent requires non-empty text without ESC' >&2
+      exit 2
+    fi
+    # 수신 TUI가 밀린 입력을 한 번에 읽어도 Enter가 붙여넣기 밖에 남는다.
+    text=$'\033[200~'"$text"$'\033[201~\r'
+    local LC_ALL=C
+    if (( ${#text} > 32768 )); then
+      echo 'mast: send --agent exceeds 32 KiB including paste markers and Enter' >&2
+      exit 2
+    fi
+  fi
 
   require_base64
   # OSC 777 format: ESC ] 777 ; mast-send ; target ; base64 BEL
   if [[ -n "$text" ]]; then
-    mast_emit "$(printf '\033]777;mast-send;%s;%s\007' "$target" "$(printf '%s' "$text" | base64 -w0)")" || true
+    if ! mast_emit "$(printf '\033]777;mast-send;%s;%s\007' "$target" "$(printf '%s' "$text" | base64 -w0)")" && [[ "$mode" == agent ]]; then
+      echo 'mast: cannot write to the Mast terminal; delivery is unconfirmed' >&2
+      exit 1
+    fi
   fi
-  if [[ "$submit" -eq 1 ]]; then
-    # Enter is a separate write, a beat after the text. It has to be CR, not LF: a raw-mode
-    # TUI (Codex, Claude Code) takes an LF into its prompt and never submits, while a shell's
-    # ICRNL turns the CR back into a newline. And it has to arrive on its own: both TUIs treat
-    # a burst of bytes that lands in one read as a paste (Codex's paste_burst, Claude Code's
-    # chunk-length rule), and a CR inside a paste is a newline, not Enter -- the field showed a
-    # long line arriving intact with the Enter swallowed. The app writes each OSC send to the
-    # PTY as soon as it arrives, so the pause here is the gap on the wire.
+  if [[ "$mode" == plain ]]; then
+    # 일반 입력은 TUI가 Enter까지 붙여넣기로 처리하지 않도록 CR을 따로 보낸다.
     sleep 0.2
     mast_emit "$(printf '\033]777;mast-send;%s;%s\007' "$target" "$(printf '\r' | base64 -w0)")" || true
   fi
@@ -1686,10 +1696,6 @@ case "${1:-}" in
   send)
     if [ "${2:-}" = --receipt ]; then
       exec python3 "$HOME/.mast/bin/mast-presentation.py" "$@"
-    fi
-    if [[ "${2:-}" = -l || "${2:-}" = --literal ]] && [ "${3:-}" = --receipt ]; then
-      echo 'mast: --receipt cannot be combined with -l' >&2
-      exit 2
     fi
     shift; cmd_send "$@" ;;
   id) shift; cmd_id "$@" ;;

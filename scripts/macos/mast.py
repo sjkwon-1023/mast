@@ -17,6 +17,7 @@ BIN = Path(__file__).resolve().parent
 HELP = """usage:
   mast ls                           list this workspace's tabs
   mast read [--lines N] <target>    print the last lines of another tab (off until paneRead is on)
+  mast send --agent <target> <text...>  paste and submit a message to an agent (e.g. Codex)
   mast send [-l] <target> <text...>   type into another tab (-l: do not submit)
   mast send --receipt <target> <text...>  send one agent task with a request ID and reply instructions
   mast receipt [ID]                 check delivery and replies for this terminal session
@@ -139,18 +140,23 @@ def list_tabs(args):
 
 
 def send(args):
-    submit = True
-    if args and args[0] in ("-l", "--literal"):
-        submit, args = False, args[1:]
+    modes = ("-l", "--literal", "--agent")
+    mode = None
+    if args and args[0] in modes:
+        mode, args = args[0], args[1:]
     elif args and args[0] == "--":
         args = args[1:]
     elif args and args[0].startswith("-"):
         raise ValueError("unknown send option: " + args[0])
-    if len(args) < 2:
-        raise ValueError("usage: mast send [-l] <target> <text...>")
+    if len(args) < 2 or (mode and args[0] in (*modes, "--receipt")):
+        raise ValueError("usage: mast send [-l|--agent] <target> <text...>")
     target, text = args[0], " ".join(args[1:])
     if not target or re.search(r"[;\x00-\x1f\x7f-\x9f]", target):
         raise ValueError("target must not contain semicolons or control characters")
+    if mode == "--agent":
+        if not text.strip() or "\x1b" in text:
+            raise ValueError("send --agent requires non-empty text without ESC")
+        text = "\x1b[200~" + text + "\x1b[201~\r"
     if len(text.encode("utf-8")) > 24 * 1024:
         raise ValueError("send text exceeds 24 KiB; split it into smaller messages")
     def write(value):
@@ -158,7 +164,7 @@ def send(args):
             raise ValueError("cannot write to the Mast terminal; delivery is unconfirmed (check TTY permissions)")
     if text:
         write(text)
-    if submit:
+    if mode is None:
         time.sleep(0.2)
         write("\r")
 
@@ -173,8 +179,6 @@ def main(args):
     elif command in ("receipt", "ack") or (command == "send" and rest[:1] == ["--receipt"]):
         os.execv(sys.executable, [sys.executable, str(BIN / "mast-presentation.py"), command] + rest)
     elif command == "send":
-        if rest[:2] in (["-l", "--receipt"], ["--literal", "--receipt"]):
-            raise ValueError("--receipt cannot be combined with -l")
         send(rest)
     elif command == "id":
         if rest or not re.fullmatch(r"[0-9]+", os.environ.get("MAST_TAB", "")):

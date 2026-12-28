@@ -56,9 +56,19 @@ class NativeCli(unittest.TestCase):
             cli.send(["-l", "#42", "draft"])
         self.assertEqual(emit.call_count, 1)
 
+    def test_agent_pastes_and_submits_in_one_packet(self):
+        for text in ["검토 완료\n두 번째 줄 $(echo hi);", "한" * 8187]:
+            with patch.object(cli, "emit", return_value=True) as emit:
+                cli.send(["--agent", "#42", text, "x"])
+            payload = base64.b64encode(("\x1b[200~" + text + " x\x1b[201~\r").encode())
+            emit.assert_called_once_with(b"\x1b]777;mast-send;#42;" + payload + b"\x07")
+
     def test_malicious_target_and_oversized_message_are_not_emitted(self):
         for args in [["#1;inject", "text"], ["bad\x07", "text"], ["bad\x9c", "text"],
-                     ["#1", "x" * (24 * 1024 + 1)], ["--unknown", "#1", "text"]]:
+                     ["#1", "x" * (24 * 1024 + 1)], ["--unknown", "#1", "text"],
+                     ["--agent", "#1", "한" * 8188], ["--agent", "#1", ""], ["--agent", "#1", "\x1b[201~"],
+                     ["--agent", "--receipt", "#1", "x"], ["--agent", "#1", " \n"],
+                     ["--agent", "-l", "#1", "x"], ["--literal", "--agent", "#1", "x"], ["--agent", "#1"]]:
             with self.subTest(args=str(args)[:50]), patch.object(cli, "emit") as emit:
                 with self.assertRaises(ValueError):
                     cli.send(args)
