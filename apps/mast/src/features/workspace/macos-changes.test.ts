@@ -22,6 +22,7 @@ import type { GitChange, GitDiff, GitStatus } from "../../infrastructure/backend
 import type { Command, Pane, StateSnapshot, Tab, Workspace } from "../../shared/types";
 import { SwitchTracer } from "./switch-trace";
 import { WorkspaceView } from "./workspace-view";
+import { ChangesSessions } from "../changes/sessions";
 import { deferred } from "../../test-helpers";
 
 const SAVED_PATH = "/Users/세진/project:a\\b";
@@ -39,7 +40,7 @@ function change(path: string): GitChange {
 }
 
 function status(root: string, entries: GitChange[] = []): GitStatus {
-  return { root, unborn: false, entries, truncated: false };
+  return { root, branch: "main", unborn: false, entries, truncated: false };
 }
 
 function changesTab(id: number, path: string): Tab {
@@ -114,6 +115,24 @@ afterEach(() => {
 });
 
 describe("macOS Changes viewer", () => {
+  it("리로드 후 비활성 Changes 탭을 열지 않고 닫아도 코멘트를 감지하고 Git을 실행하지 않는다", async () => {
+    const sessions = new ChangesSessions();
+    sessions.forTab(11).notes = [{
+      root: REPO_ROOT, scope: "main · all", path: "file", originalPath: null, untracked: false,
+      side: "after", line: 1, code: "+line", text: "", draft: "확인 중",
+    }];
+    sessions.backup();
+    const { view } = mount();
+    view.render(snapshot(1, 1, workspace(1, null), workspace(2, changesTab(11, SAVED_PATH))));
+    expect(await view.closingReview({ type: "closeWorkspace", workspace: 1 })).toBe(false);
+    expect(await view.closingReview({ type: "closeWorkspace", workspace: 2 })).toBe(true);
+    expect(await view.closingReview({ type: "closePane", pane: 2 })).toBe(true);
+    expect(await view.closingReview({ type: "closeTab", tab: 11 })).toBe(true);
+    view.render(snapshot(1, 2, workspace(1, null)));
+    expect(await view.closingReview({ type: "closeTab", tab: 11 })).toBe(false);
+    expect(gitStatus).not.toHaveBeenCalled();
+  });
+
   it("mac_header_creates_a_changes_tab_at_the_workspace_root", async () => {
     const dispatched: Command[] = [];
     vi.mocked(gitStatus).mockResolvedValue(status(REPO_ROOT));
@@ -201,6 +220,6 @@ describe("macOS Changes viewer", () => {
     view.render(snapshot(1, 3, savedWorkspace, otherWorkspace));
     await vi.waitFor(() => expect(gitStatus).toHaveBeenCalledTimes(2));
     expect(gitStatus).toHaveBeenCalledTimes(2);
-    expect(gitStatus).toHaveBeenNthCalledWith(2, null, SAVED_PATH);
+    expect(gitStatus).toHaveBeenNthCalledWith(2, null, REPO_ROOT);
   });
 });

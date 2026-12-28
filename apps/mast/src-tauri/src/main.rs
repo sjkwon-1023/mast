@@ -477,6 +477,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             commands::confirm_dialog,
             git::git_status,
+            git::git_targets,
             git::git_diff,
             // 터미널 출력의 파일 경로 클릭 → 뷰어 표시 (main 웹뷰 전용 — restrict_browser_ipc).
             presentation::present_terminal_path,
@@ -526,11 +527,9 @@ fn main() {
                 // 정상 종료에서 유실되지 않게 한다 (크래시 유실은 수용한다).
                 match app.try_state::<state::AppState>() {
                     Some(managed) => {
-                        // 순서가 계약이다: OSC 라우터를 **먼저** 비워 flush 창
-                        // (기본 100ms) 안의 cwd·상태 변경이 상태에 반영되게 한 뒤,
-                        // 그 결과까지 담아 Saver 를 flush 한다.
+                        // 마지막 cwd를 먼저 반영한다. 셸 종료 콜백은 shutdown에서 막아
+                        // 다음 실행에 복원할 탭을 종료 기록으로 덮어쓰지 않는다.
                         managed.router.flush_now();
-                        #[cfg(target_os = "macos")]
                         managed.sessions.shutdown();
                         managed.saver.flush();
                         // flush 호출이 돌아온 지점의 표식일 뿐, 디스크 저장 성공이나

@@ -300,7 +300,7 @@ fails the file is left untouched. Without `tomllib` (e.g. Ubuntu 22.04's Python 
 *insertion* is refused entirely, but the legacy-line *replacement* still proceeds unverified —
 it swaps one known line in place, no position guessing involved.
 
-The installer lives in `apps/mast/src-tauri/src/provision.rs`. The copies it embeds are
+The installer lives in `apps/mast/src-tauri/src/provision/script.rs`. The copies it embeds are
 **byte-identical** to their sources — the "Example hook script" below,
 `scripts/wsl/skills/mast-send/SKILL.md`, and the `scripts/wsl/` files of steps 4 and 6: change
 both halves together. `apps/mast/tests/hook-example.test.ts` checks the first two, and that this
@@ -401,6 +401,11 @@ mast send '#181' 'cargo test'     # runs the line in tab 181
 mast send -l '#181' 'cargo test'  # literal: only pre-fills the prompt, submits nothing
 mast send build 'cargo test'      # by title substring instead of id
 ```
+
+에이전트 작업의 전달 여부까지 확인하려면 `mast send --receipt '#181' '변경 사항 검토'`를 쓴다.
+이 옵션은 아래의 일반 전송과 별개로 `mast-query;delivery:<base64>` 질의를 한 번 보낸다.
+앱이 입력을 마치면 `written`을 반환한다. 대상 세션에서 `mast ack ID [결과]`를 실행하면
+보낸 탭에서 `mast receipt ID`로 회신을 확인할 수 있다. [계약과 예외](../../docs/adr/0042-agent-delivery-receipts.md)
 
 The CLI encodes the text, then (unless `-l`) sends a **CR** as a second OSC 200 ms later,
 and resolves the terminal device with the same two-step discipline as `mast-notify.sh` — so it
@@ -618,7 +623,7 @@ its stdout *is* the PTY, so neither a redirect nor a fallback is needed.)
 auto-provisioning installs this same text at. A hand install belongs there too: the settings
 below name that path, and a hook still pointing at an older manual copy such as
 `~/.claude/hooks/mast-notify.sh` is migrated onto it (see the migration table above). The block
-below is the canonical source for the copy embedded in `apps/mast/src-tauri/src/provision.rs`
+below is the canonical source for the copy embedded in `apps/mast/src-tauri/src/provision/script.rs`
 (**keep the two byte-identical**):
 
 ```bash
@@ -1163,7 +1168,7 @@ the payload as a single JSON object appended as the **final argv element** — n
 Since setup v16 it is no longer Codex's only signal: the [hooks](#codex-hooks--codexhooksjson)
 report running, needs input and idle as they happen. `notify` stays for what the hooks cannot
 do — the resume hint — and as a gated fallback idle. `~/.mast/bin/mast-codex-notify.sh` is that
-program; its source is the `provision.rs` heredoc, and this section is its contract. Given `$1`:
+program; its source is the `provision/script.rs` heredoc, and this section is its contract. Given `$1`:
 
 1. **Reads two fields with jq, defensively.** `thread-id` and `last-assistant-message`, falling
    back to `thread_id` / `last_assistant_message` (the payload has been serialized both kebab-

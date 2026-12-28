@@ -2,34 +2,30 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installActivityPing } from "./activity-ping";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => vi.useRealTimers());
 
-describe("활동 보고 설치", () => {
-  it("자동 리셋이 꺼져 있으면 리스너와 활동 보고를 만들지 않는다", () => {
-    const windowListener = vi.spyOn(window, "addEventListener");
-    const documentListener = vi.spyOn(document, "addEventListener");
+describe("활동 보고", () => {
+  it("자동 리셋이 꺼지면 입력과 화면 상태 변화를 보고하지 않는다", () => {
     const send = vi.fn();
     installActivityPing(false, send);
-    expect(windowListener).not.toHaveBeenCalled();
-    expect(documentListener).not.toHaveBeenCalled();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true }));
+    document.dispatchEvent(new Event("visibilitychange"));
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("켜져 있으면 활동은 묶고 visibility 전이는 즉시 보낸다", () => {
-    const windowListeners = new Map<string, EventListener>();
-    const documentListeners = new Map<string, EventListener>();
-    vi.spyOn(window, "addEventListener").mockImplementation((name, listener) => {
-      windowListeners.set(name, listener as EventListener);
-    });
-    vi.spyOn(document, "addEventListener").mockImplementation((name, listener) => {
-      documentListeners.set(name, listener as EventListener);
-    });
+  it("각 입력을 보고하고 연속 입력 중에도 화면 상태 변화는 즉시 알린다", () => {
+    vi.useFakeTimers();
     const send = vi.fn();
     installActivityPing(true, send);
-    expect([...windowListeners.keys()]).toEqual(["wheel", "mousedown", "keydown"]);
-    for (const [name, listener] of windowListeners) listener(new Event(name));
-    expect(send.mock.calls).toEqual([[null]]);
-    documentListeners.get("visibilitychange")!(new Event("visibilitychange"));
+    for (const event of [new WheelEvent("wheel"), new MouseEvent("mousedown"), new KeyboardEvent("keydown")]) {
+      document.body.dispatchEvent(event);
+      document.body.dispatchEvent(event);
+      expect(send.mock.calls).toEqual([[null]]);
+      send.mockClear();
+      vi.advanceTimersByTime(10_000);
+    }
+    document.body.dispatchEvent(new KeyboardEvent("keydown"));
+    document.dispatchEvent(new Event("visibilitychange"));
     expect(send.mock.calls).toEqual([[null], [document.visibilityState === "visible"]]);
   });
 });

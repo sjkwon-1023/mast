@@ -371,3 +371,12 @@ Verification: `keys.test.ts` and `macos-keys.test.ts` cover the mapping, with `C
 PowerShell content, all in happy-dom. `actions.test.ts` covers the wiring, the repeat rule and the
 unwired case. The browser key lists have Rust unit tests. Device checks are WINDOWS-BUILD §10 "shortcut
 help field verification".
+
+## 2026-12-27 — Windows pane 이동에 Ctrl+Alt+방향키 추가
+
+PowerToys에서 `Alt+Shift+←/→`를 단어 선택으로 매핑하면 mast에 `Ctrl+Shift+←/→`가 도착한다.
+단어 선택을 유지하면서 네 방향을 같은 조합으로 이동할 수 있도록 기존 `Alt+Shift+방향키`와
+함께 `Ctrl+Alt+방향키`를 받는다. 내장 브라우저도 두 조합을 mast로 전달한다.
+
+이에 따라 Windows 터미널 앱에는 기존 `Ctrl+Alt+방향키` 시퀀스(`ESC[1;7X`)가 전달되지 않는다.
+`Alt+방향키`, `Ctrl+Shift+방향키`와 macOS 단축키는 그대로 둔다.

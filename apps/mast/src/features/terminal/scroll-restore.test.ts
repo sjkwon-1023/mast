@@ -137,6 +137,19 @@ async function freshView(): Promise<TerminalView> {
   return view;
 }
 
+it("일반 터미널은 현재 화면 위로 최근 10,000행까지 보관한다", async () => {
+  const view = await freshView();
+  const term = termOf(view);
+  try {
+    await writeRaw(term, lines("log", 10_000 + term.rows));
+    const buffer = term.buffer.active;
+    expect(buffer.baseY).toBe(10_000);
+    expect(buffer.getLine(0)?.translateToString(true)).toBe("log 1");
+  } finally {
+    view.dispose();
+  }
+});
+
 describe("리로드 스크롤 복원", () => {
   it("기억한 위치가 재인쇄를 지나도 유지된다 — 맨 위로 튀지 않는다", async () => {
     const view = await reloadedView(20);

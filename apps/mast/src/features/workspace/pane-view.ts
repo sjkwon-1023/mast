@@ -293,6 +293,7 @@ export class PaneView {
   private gridSource: TerminalView | undefined = undefined;
   private gridSub: { dispose(): void } | undefined = undefined;
   private isActive = false;
+  private tabFocusedOnPress: TabId | null = null;
   private shown: TabId | null = null;
   /** 마지막 update 의 pane 스냅샷 — 헤더 버튼이 클릭 시점의 표시 탭 cwd 를 읽는다. */
   private pane: Pane | undefined = undefined;
@@ -305,6 +306,7 @@ export class PaneView {
     private readonly dispatch: DispatchFn,
     private readonly views: ViewRegistry,
     private readonly viewers: ViewerRegistry,
+    private readonly onCrossPaneClick?: (via: TabId, target: TabId) => void,
   ) {
     this.root = document.createElement("div");
     this.root.className = "pane";
@@ -339,6 +341,7 @@ export class PaneView {
         // 탭 클릭도 이 경로가 FocusPane 을 담당한다 (onTabClick 주석 참조).
         // 주 버튼만 — 우/중클릭은 컨텍스트 메뉴·붙여넣기 등 다른 의미를 갖는다.
         if (ev.button !== 0) return;
+        this.tabFocusedOnPress = this.isActive ? null : this.pane?.activeTab ?? null;
         if (!this.isActive) void this.dispatch({ type: "focusPane", pane: this.paneId });
       },
       { capture: true },
@@ -478,12 +481,11 @@ export class PaneView {
         pane: this.paneId,
         tab: { type: "folderBrowser", path: null },
       }), shortcutBadge("newFolderTab")),
-      // Changes 는 pane 셸의 cwd 가 아니라 워크스페이스 루트에서 여는 전역
-      // 작업 목록이다. path null 은 코어가 워크스페이스 rootPath 로 해석한다.
+      // 클릭 시 터미널이 보고 있던 워크트리를 고정한다. cwd 가 없으면 코어가 워크스페이스 루트를 쓴다.
       this.svgButton(SVG_CHANGES, "New changes viewer tab", () => ({
         type: "createTab",
         pane: this.paneId,
-        tab: { type: "changesViewer", path: null },
+        tab: { type: "changesViewer", path: paneTerminalCwd(this.pane) },
       })),
     ];
     header.append(
@@ -805,6 +807,7 @@ export class PaneView {
    *  보내면 무변경 revision 잡음이 된다. */
   private onTabClick(model: TabButtonModel): void {
     if (!model.active) {
+      if (this.tabFocusedOnPress !== null) this.onCrossPaneClick?.(this.tabFocusedOnPress, model.tab);
       // ActivateTab 성공 시의 뷰 focus 는 main.dispatchUI 의 보상 경로가
       // requestFocus 로 처리한다.
       void this.dispatch({ type: "activateTab", tab: model.tab });

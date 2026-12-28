@@ -96,6 +96,7 @@ function mount(options: {
   /** closeWorkspace dispatch 결과 — null 이면 실패(기존 기본값). */
   output?: CommandOutput | null;
   notepad?: NotepadCloseGuard;
+  onInbox?: () => void;
 } = {}): {
   sidebar: Sidebar;
   cards: () => HTMLElement[];
@@ -137,6 +138,7 @@ function mount(options: {
       errors.push(err);
     },
     options.notepad ?? null,
+    options.onInbox,
   );
   const cardsEl = root.querySelector<HTMLElement>(".sidebar-cards");
   if (cardsEl === null) throw new Error("sidebar-cards not mounted");
@@ -163,6 +165,27 @@ function mount(options: {
 const THREE = [ws(1), ws(2), ws(3)];
 
 describe("Sidebar rendering", () => {
+  it("상태와 제목이 같아도 개별 대기 탭 수를 고치고 대기 목록을 연다", () => {
+    const onInbox = vi.fn();
+    const { sidebar, cards } = mount({ onInbox });
+    const first = ws(1, { agentStatus: "needsInput" });
+    const second = ws(2, { agentStatus: "needsInput" });
+    first.panes[1].tabs.push(terminalTab(11, "none"));
+    for (const tab of [...first.panes[1].tabs, ...second.panes[2].tabs]) tab.agentStatus = "needsInput";
+    sidebar.render(snapshot(1, [first, second], 1));
+    const inbox = child(document.body, ".sidebar-inbox");
+    const count = child(inbox, ".waiting-count");
+    const badge = child(cards()[0], ".waiting-count");
+    expect(count.textContent).toBe("3");
+    expect(badge.textContent).toBe("2");
+    first.panes[1].tabs[1].agentStatus = "running";
+    sidebar.render(snapshot(2, [first, second], 1));
+    expect(count.textContent).toBe("2");
+    expect(badge.textContent).toBe("1");
+    inbox.click();
+    expect(onInbox).toHaveBeenCalledOnce();
+  });
+
   it("patches dynamic fields in place, keeping the same card nodes", () => {
     const { sidebar, cards } = mount();
     sidebar.render(snapshot(1, THREE, 1));

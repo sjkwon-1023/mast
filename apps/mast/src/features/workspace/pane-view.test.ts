@@ -626,7 +626,7 @@ describe("PaneView viewer seam (21단계)", () => {
     ]);
   });
 
-  it("opens the Changes viewer at the workspace root, not the pane shell cwd", () => {
+  it("opens the Changes viewer at the active terminal's checkout", () => {
     const { view, headerButton, dispatched } = mount(4);
     view.update(
       pane([terminalTab(10, { cwd: "/home/u/nested" })], 10),
@@ -638,7 +638,7 @@ describe("PaneView viewer seam (21단계)", () => {
     headerButton("New changes viewer tab").click();
 
     expect(dispatched).toEqual([
-      { type: "createTab", pane: 4, tab: { type: "changesViewer", path: null } },
+      { type: "createTab", pane: 4, tab: { type: "changesViewer", path: "/home/u/nested" } },
     ]);
   });
 });

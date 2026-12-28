@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::{capture, CaptureLimits, CapturedOutput};
 
+mod compare;
+pub use compare::{compare, targets, GitComparison, GitTargets, GitWorktree};
+
 // 프론트 text-view.ts 의 WINDOW_BYTES 와 같은 읽기 예산이며 fixture 테스트로 맞춘다.
 pub const DIFF_BYTES: usize = 512 * 1024;
 const STATUS_BYTES: usize = 1024 * 1024;
@@ -17,9 +20,12 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 #[serde(rename_all = "camelCase")]
 pub struct GitStatus {
     pub root: String,
+    pub branch: Option<String>,
     pub unborn: bool,
     pub entries: Vec<GitChange>,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<GitComparison>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -33,12 +39,13 @@ pub struct GitChange {
     pub conflicted: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GitScope {
     Working,
     Staged,
     All,
+    Branch { base: String, head: String },
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,6 +87,19 @@ pub fn status(distro: Option<&str>, path: &str) -> Result<GitStatus, String> {
     parse_status(root, &output.stdout, output.stdout_truncated)
 }
 
+const DIFF_ARGS: &[&str] = &[
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--no-relative",
+    "--submodule=short",
+    "--ignore-submodules=none",
+    "--find-renames=50%",
+    "--no-exit-code",
+    "--no-quiet",
+];
+
 pub fn diff(distro: Option<&str>, request: &GitDiffRequest) -> Result<GitDiff, String> {
     validate_root(&request.root)?;
     validate_file(&request.path)?;
@@ -97,25 +117,15 @@ pub fn diff(distro: Option<&str>, request: &GitDiffRequest) -> Result<GitDiff, S
     }
     let reader = GitReader::new(distro);
     let empty_tree;
-    let mut args = vec![
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--no-relative",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        "--patch",
-        "--submodule=short",
-        "--ignore-submodules=none",
-        "--find-renames=50%",
-        "--no-exit-code",
-        "--no-quiet",
-    ];
+    let mut args = DIFF_ARGS.to_vec();
+    args.extend(["--src-prefix=a/", "--dst-prefix=b/", "--patch"]);
     if request.untracked {
+        if matches!(request.scope, GitScope::Branch { .. }) {
+            return Err("A branch diff cannot include untracked files".into());
+        }
         args.extend(["--no-index", "--", "/dev/null", &request.path]);
     } else {
-        match request.scope {
+        match &request.scope {
             GitScope::Working => {}
             GitScope::Staged => args.push("--cached"),
             GitScope::All if request.unborn => {
@@ -126,6 +136,10 @@ pub fn diff(distro: Option<&str>, request: &GitDiffRequest) -> Result<GitDiff, S
                 args.push(&empty_tree);
             }
             GitScope::All => args.push("HEAD"),
+            GitScope::Branch { base, head } => {
+                compare::validate_range(base, head)?;
+                args.extend([base.as_str(), head.as_str()]);
+            }
         }
         args.extend(["--", &request.path]);
         if let Some(original) = &request.original_path {
@@ -310,6 +324,7 @@ fn git_command(
         "LC_ALL=C",
         "GIT_TERMINAL_PROMPT=0",
         "GIT_OPTIONAL_LOCKS=0",
+        "GIT_NO_LAZY_FETCH=1",
         "git",
         "--no-optional-locks",
         "--literal-pathspecs",
@@ -409,20 +424,9 @@ fn validate_file(path: &str) -> Result<(), String> {
 }
 
 fn default_worktree(bytes: &[u8], branch: &str) -> Result<String, String> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| "Git worktree paths are not valid UTF-8".to_owned())?;
-    for record in text.split("\0\0") {
-        let fields: Vec<_> = record.split('\0').collect();
-        if fields.contains(&"bare") || fields.iter().any(|s| s.starts_with("prunable")) {
-            continue;
-        }
-        if fields
-            .iter()
-            .any(|s| s.strip_prefix("branch ") == Some(branch))
-        {
-            if let Some(path) = fields.iter().find_map(|s| s.strip_prefix("worktree ")) {
-                return Ok(path.to_owned());
-            }
+    for worktree in compare::parse_worktrees(bytes)? {
+        if worktree.branch.as_deref() == Some(branch) {
+            return Ok(worktree.path);
         }
     }
     Err(format!("Bare repository has no available worktree for {branch}; open a workspace at a worktree path"))
@@ -440,11 +444,16 @@ fn parse_status(root: String, bytes: &[u8], mut truncated: bool) -> Result<GitSt
     let mut records = bytes[..end].split(|b| *b == 0).filter(|r| !r.is_empty());
     let mut entries = Vec::new();
     let mut unborn = None;
+    let mut branch = None;
     while let Some(record) = records.next() {
         let record = std::str::from_utf8(record)
             .map_err(|_| "Git status contains a filename that is not valid UTF-8".to_owned())?;
         if let Some(oid) = record.strip_prefix("# branch.oid ") {
             unborn = Some(oid == "(initial)");
+            continue;
+        }
+        if let Some(name) = record.strip_prefix("# branch.head ") {
+            branch = (name != "(detached)").then(|| name.to_owned());
             continue;
         }
         if record.starts_with("# ") {
@@ -503,6 +512,8 @@ fn parse_status(root: String, bytes: &[u8], mut truncated: bool) -> Result<GitSt
     }
     Ok(GitStatus {
         root,
+        branch,
+        comparison: None,
         unborn: unborn.ok_or("Git status did not report HEAD")?,
         entries,
         truncated,

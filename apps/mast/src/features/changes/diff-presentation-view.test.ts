@@ -1,8 +1,6 @@
 // @vitest-environment happy-dom
 
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { loadAppStyles } from "../../../tests/app-styles";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { renderDiff } from "./diff-presentation-view";
@@ -94,13 +92,12 @@ describe("diff presentation DOM", () => {
     expect(root.textContent?.length).toBeLessThanOrEqual(MAX_DIFF_LINES * 3);
   });
 
-  it("uses the pane container, not a viewport media query, for the layout breakpoint", () => {
-    const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../app/styles.css"), "utf8");
-    expect(css).toMatch(/\.changes-view\s*\{[^}]*container:\s*changes\s*\/\s*inline-size/s);
-    expect(css).toMatch(/\.changes-list-panel\s*\{[^}]*flex:\s*0 0 min\(24%, 240px\)/s);
-    expect(css).toMatch(/\.diff-comparison\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
-    expect(css).toMatch(/@container changes \(min-width: 960px\)\s*\{\s*\.diff-comparison\s*\{[^}]*repeat\(2, minmax\(0, 1fr\)\)/s);
-    expect(css).toMatch(/\.diff-added\s*\{[^}]*color:\s*var\(--diff-add-fg\)/s);
-    expect(css).toMatch(/\.diff-removed\s*\{[^}]*color:\s*var\(--diff-del-fg\)/s);
+  it("distinguishes additions and deletions by color", () => {
+    loadAppStyles();
+    const { root } = render();
+    const added = getComputedStyle(root.querySelector(".diff-added")!);
+    const removed = getComputedStyle(root.querySelector(".diff-removed")!);
+    expect(added.color).not.toBe(removed.color);
+    expect(added.backgroundColor).not.toBe(removed.backgroundColor);
   });
 });

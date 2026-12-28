@@ -278,6 +278,33 @@ body {
   font-size: 12px;
 }
 
+.sidebar-inbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 6px 0;
+  padding: 7px 9px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.sidebar-inbox:hover { background: var(--hover); }
+.sidebar-inbox svg { color: var(--diff-meta); }
+.waiting-count {
+  padding: 1px 6px;
+  color: var(--warn);
+  background: var(--warn-bg);
+  font-weight: 600;
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.sidebar-inbox .waiting-count { margin-left: auto; }
+.waiting-count.empty { color: var(--fg-muted); background: var(--tint); }
+
 .sidebar-cards {
   flex: 1 1 auto;
   min-height: 0;
@@ -763,6 +790,17 @@ body {
 
 .pane.active {
   border-color: var(--accent);
+}
+
+/* 분할 비율과 자식 뷰를 유지하고 최대화 중에만 형제와 분할선을 레이아웃에서 뺀다. */
+.pane-maximized .split { display: contents; }
+.pane-maximized .splitter, .pane-maximized .pane:not(.active) { display: none; }
+.pane-maximized .pane.active { flex-grow: 1 !important; }
+.pane-maximized .pane-header .pane-restore {
+  width: auto;
+  padding: 0 7px;
+  color: var(--diff-meta);
+  background: var(--accent-soft);
 }
 
 .pane-header {
@@ -1536,273 +1574,6 @@ body {
 
 .markdown-open-text:hover {
   background: var(--hover);
-}
-
-/* 창이 아니라 pane 폭으로 비교 방향을 정한다. 리사이즈 때 Git 재호출이나
-   DOM 재생성 없이 CSS 배치만 바뀌며 숨겨진 뷰는 기존대로 dispose된다. */
-
-.changes-view {
-  container: changes / inline-size;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
-}
-
-.changes-toolbar {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  padding: 2px 6px;
-  border-bottom: 1px solid var(--border);
-  font-size: 11px;
-}
-
-.changes-title {
-  flex: 0 0 auto;
-  color: var(--fg);
-  font-weight: 600;
-}
-
-.changes-root {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--fg-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.changes-filters {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 2px;
-}
-
-.changes-filter,
-.changes-refresh {
-  flex: 0 0 auto;
-  padding: 1px 5px;
-  color: var(--fg-muted);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 2px;
-  font: inherit;
-  cursor: pointer;
-}
-
-.changes-filter:hover:not(:disabled),
-.changes-refresh:hover:not(:disabled) {
-  color: var(--fg);
-  background: var(--hover);
-}
-
-.changes-filter.active {
-  color: var(--fg);
-  border-color: var(--accent);
-}
-
-.changes-notice,
-.changes-diff-notice {
-  flex: 0 0 auto;
-  padding: 2px 6px;
-  border-bottom: 1px solid var(--border);
-  color: var(--fg-muted);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.changes-notice.error,
-.changes-diff-notice.error {
-  color: var(--error);
-}
-
-.changes-body {
-  flex: 1 1 auto;
-  display: flex;
-  min-height: 0;
-  min-width: 0;
-}
-
-.changes-list-panel,
-.changes-diff-panel {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-
-.changes-list-panel {
-  flex: 0 0 min(24%, 240px);
-  border-right: 1px solid var(--border);
-}
-
-.changes-diff-panel {
-  flex: 1 1 auto;
-}
-
-.changes-list-header,
-.changes-diff-header {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 3px 6px;
-  border-bottom: 1px solid var(--border);
-  color: var(--fg-muted);
-  font-size: 11px;
-}
-
-.changes-list-count {
-  color: var(--fg-muted);
-}
-
-.changes-list {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  outline: none;
-}
-
-.changes-file {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-width: 0;
-  padding: 2px 6px;
-  color: var(--fg);
-  background: transparent;
-  border: none;
-  font: inherit;
-  font-family: var(--viewer-font-family, monospace);
-  font-size: var(--viewer-font-size, 12px);
-  text-align: left;
-  cursor: pointer;
-}
-
-.changes-file:hover {
-  background: var(--hover);
-}
-
-.changes-file.selected {
-  color: #ffffff;
-  background: var(--accent);
-}
-
-.changes-file-status {
-  flex: 0 0 2ch;
-  color: var(--accent);
-  white-space: pre;
-}
-
-.changes-file.selected .changes-file-status {
-  color: inherit;
-}
-
-.changes-file-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.changes-list-empty,
-.changes-diff-empty {
-  padding: 8px 6px;
-  color: var(--fg-muted);
-  font-size: 11px;
-}
-
-.changes-diff-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  outline: none;
-}
-
-.changes-diff-notice {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.changes-diff {
-  min-width: 0;
-  margin: 0;
-  color: var(--fg);
-  font-family: var(--viewer-font-family, monospace);
-  font-size: var(--viewer-font-size, 12px);
-  line-height: 1.35;
-}
-
-.changes-diff[hidden] {
-  display: none;
-}
-
-.diff-comparison {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.diff-side {
-  min-width: 0;
-}
-
-.diff-side + .diff-side {
-  border-top: 1px solid var(--border);
-}
-
-.diff-side-heading {
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--border);
-  color: var(--fg-muted);
-  background: var(--bg-panel);
-  font: 11px system-ui, sans-serif;
-}
-
-.diff-code {
-  margin: 0;
-  padding: 6px 8px;
-  overflow-x: auto;
-  font: inherit;
-  line-height: inherit;
-  white-space: pre;
-  tab-size: 4;
-}
-
-.diff-added {
-  color: var(--diff-add-fg);
-  background: var(--diff-add-bg);
-}
-
-.diff-removed {
-  color: var(--diff-del-fg);
-  background: var(--diff-del-bg);
-}
-
-.diff-meta {
-  color: var(--diff-meta);
-}
-
-.diff-gap {
-  color: transparent;
-}
-
-@container changes (min-width: 960px) {
-  .diff-comparison {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .diff-side + .diff-side {
-    border-top: 0;
-    border-left: 1px solid var(--border);
-  }
 }
 
 /* pane 집계 배지 (18단계) — 이 pane 의 어느 탭이든 미확인 알림이나 응답 대기가 있으면

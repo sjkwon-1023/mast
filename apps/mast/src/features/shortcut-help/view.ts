@@ -19,7 +19,7 @@ interface ShortcutHelpRow {
   wslOnly?: boolean;
 }
 
-/** `mast` 명령 한 줄. `usage` 는 CLI 사용법 문구와 글자 그대로 맞춘다 (테스트가 provision.rs·mast.py 와 대조한다). */
+/** `mast` 명령 한 줄. `usage` 는 CLI 사용법 문구와 글자 그대로 맞춘다 (테스트가 두 CLI의 도움말 출력과 대조한다). */
 interface MastCommandRow {
   usage: string;
   label: string;
@@ -34,8 +34,11 @@ export const SHORTCUT_HELP_ROWS: readonly ShortcutHelpRow[] = [
     label: "Previous / next workspace",
     type: "cycleWorkspace",
   },
-  { windows: "Alt+Shift+↑ ↓ ← →", mac: "⌘⌥↑ ↓ ← →", label: "Move focus to the neighboring pane", type: "focusPane" },
+  { windows: "Alt+Shift+↑ ↓ ← → / Ctrl+Alt+↑ ↓ ← →", mac: "⌘⌥↑ ↓ ← →", label: "Move focus to the neighboring pane", type: "focusPane" },
   { windows: "Ctrl+Tab / Ctrl+Shift+Tab", mac: "⌃Tab / ⌃⇧Tab", label: "Next / previous tab in the pane", type: "cycleTab" },
+  { windows: "Alt+Shift+L", mac: "⌘⇧L", label: "Return to the last used tab across workspaces", type: "lastUsedTab" },
+  { windows: "Alt+Shift+Z", mac: "⌘⇧Enter", label: "Maximize or restore the focused pane", type: "togglePaneMaximize" },
+  { windows: "Alt+Shift+I", mac: "⌘⇧I", label: "Show or hide all tabs waiting for input", type: "toggleInbox" },
   { windows: "Alt+Shift+U", mac: "⌘⇧U", label: "Jump to the next tab waiting for input", type: "nextNeedsInputTab" },
   { windows: "Alt+Shift+F", mac: "⌘F", label: "Find text in the active terminal", type: "toggleTerminalSearch" },
   { windows: "Ctrl+Shift+T / Alt+Shift+T", mac: "⌘T", label: "New terminal tab", type: "newTab" },
@@ -82,6 +85,9 @@ export const MAST_COMMANDS: readonly MastCommandRow[] = [
     wslOnly: true,
   },
   { usage: "mast send [-l] <target> <text...>", label: "Type text into another tab (-l: fill it without submitting)", wslOnly: true },
+  { usage: "mast send --receipt <target> <text...>", label: "Send one agent task with a request ID and reply instructions", wslOnly: true },
+  { usage: "mast receipt [ID]", label: "Check this session’s deliveries and replies", wslOnly: true },
+  { usage: "mast ack ID [result...]", label: "Acknowledge a task from its receiving tab", wslOnly: true },
   { usage: "mast open [--pane ID | --split ID right|down] [--] <path>", label: "Show a file in a viewer pane", wslOnly: true },
   {
     usage: "mast diff [--pane ID | --split ID right|down] [--] [path]",

@@ -40,6 +40,8 @@
 
 
 import { activeWorkspace } from "../../shared/keys";
+import { REVIEW_DRAFT_KEY } from "../../shared/types";
+import { IS_MAC } from "../../shared/platform";
 import { detachTerminal } from "../../infrastructure/backend";
 import type { PaneRect } from "../../shared/keys";
 import { PaneView } from "./pane-view";
@@ -52,6 +54,7 @@ import type { SwitchTracer } from "./switch-trace";
 import { TerminalView } from "../terminal/view";
 import { LazyViewerView } from "../viewers/lazy-view";
 import type { ViewerView } from "../viewers/viewer-view";
+import type { ChangesSessions } from "../changes/sessions";
 import { existingTabIds, planViewSync, planViewerSync } from "./view-reconcile";
 import type { VisibleView, VisibleViewer } from "./view-reconcile";
 import type {
@@ -99,11 +102,15 @@ export class WorkspaceView {
   private readonly activeDrags = new Set<SplitId>();
   private lastKey: string | null = null;
   private lastSnapshot: StateSnapshot | null = null;
+  private recentTabs: TabId[] = [];
+  private crossPaneClick?: { via: TabId; target: TabId };
+  private maximized: { pane: PaneId; rects: PaneRect[]; restore: HTMLButtonElement } | null = null;
 
   /** 탭별 keep-alive 터미널 뷰 — 앱 수준 레지스트리. */
   private readonly views = new Map<TabId, TerminalView>();
   /** 탭별 뷰어 뷰 — 활성 탭만 들어 있는 병렬 레지스트리. */
   private readonly viewerViews = new Map<TabId, ViewerView>();
+  private reviews?: ChangesSessions;
   /** 워크스페이스를 떠난 터미널 탭의 스크롤 위치 (ADR-0019 — 파일 상단).
    *  수명 규칙(1회성 인출·프룬)은 순수 클래스가 들고 테스트가 잠근다. */
   private readonly scrollMemory = new ScrollMemory();
@@ -164,6 +171,7 @@ export class WorkspaceView {
    *  버리므로, 여기서 동기적으로 읽어 두지 않으면 그 탭들의 위치는 함께 사라진다.
    *  이미 dispose 된 탭의 위치는 리컨실이 이미 기억해 뒀다. */
   private readonly captureLiveScroll = (): void => {
+    this.reviews?.backup();
     const snapshot = this.lastSnapshot;
     if (snapshot === null) return;
     const existing = existingTabIds(snapshot);
@@ -208,6 +216,7 @@ export class WorkspaceView {
     // 사라진 탭의 기억은 매 렌더 걷는다 — 비활성 워크스페이스에서 닫힌 탭은
     // dispose 루프를 타지 않아 여기서만 정리된다.
     this.scrollMemory.prune(existing);
+    this.reviews?.prune(existing);
     const unattached = new Set(plan.detachSessions);
     for (const session of plan.detachSessions) {
       // fire-and-forget 스윕 (멱등) — 부트 첫 스냅샷 포함. F5 후 미방문 탭
@@ -222,7 +231,7 @@ export class WorkspaceView {
 
     // 뷰어 리컨실 — 터미널과 같은 자리에서, 같은 이유로 구조 렌더보다
     // 먼저 돈다. 마운트는 updatePanes 가 pane 별로 수행한다.
-    const viewerPlan = planViewerSync(this.viewerViews.keys(), snapshot);
+    const viewerPlan = planViewerSync(this.viewerViews.keys(), snapshot, existing);
     for (const item of viewerPlan.dispose) {
       const view = this.viewerViews.get(item.tab);
       this.viewerViews.delete(item.tab);
@@ -241,6 +250,9 @@ export class WorkspaceView {
     const ws = activeWorkspace(snapshot);
 
     if (ws === null) {
+      this.restoreLayout();
+      this.recentTabs = [];
+      this.crossPaneClick = undefined;
       this.clear();
       this.rootEl.textContent = "(no workspace)";
       return;
@@ -248,6 +260,19 @@ export class WorkspaceView {
 
     const key = structureKey(ws.layout);
     const structural = key !== this.lastKey;
+    if (this.maximized && (structural || ws.activePane !== this.maximized.pane)) this.restoreLayout();
+    const active = ws.panes[String(ws.activePane)]?.activeTab;
+    if (active != null && active !== this.recentTabs[0]) {
+      // 다른 패널의 탭을 클릭하면 mousedown의 FocusPane이 먼저 도착할 수 있다.
+      // 잠시 포커스가 갔던 탭은 한 번의 클릭에서 직전 탭으로 세지 않는다.
+      const click = this.crossPaneClick;
+      if (click && active !== click.via) {
+        if (active === click.target && this.recentTabs[0] === click.via) this.recentTabs.shift();
+        this.crossPaneClick = undefined;
+      }
+      this.recentTabs = [active, ...this.recentTabs.filter((id) => id !== active && existing.has(id))];
+      if (this.recentTabs.length > 32) this.recentTabs.pop();
+    }
     // 재구축은 pane DOM 을 옮기며, 옮겨진 요소는 포커스를 잃는다. 그 요소를 먼저 기억한다.
     const focusedBeforeMove = structural ? focusedWithin(this.rootEl) : null;
     if (structural) {
@@ -297,12 +322,69 @@ export class WorkspaceView {
    *  (keys.paneInDirection)이 순수 함수로 남는다. paneViews 는 활성 워크스페이스
    *  의 레이아웃에 있는 pane 만 담는다 (rebuild 가 이탈 pane 을 지운다). */
   paneRects(): PaneRect[] {
+    if (this.maximized) return this.maximized.rects;
     const out: PaneRect[] = [];
     for (const [pane, view] of this.paneViews) {
       const rect = view.root.getBoundingClientRect();
       out.push({ pane, x: rect.left, y: rect.top, w: rect.width, h: rect.height });
     }
     return out;
+  }
+
+  lastUsedTab(): TabId | null {
+    const snapshot = this.lastSnapshot;
+    if (!snapshot || !this.recentTabs.length) return null;
+    const ws = activeWorkspace(snapshot);
+    const active = ws?.panes[ws.activePane]?.activeTab;
+    const existing = existingTabIds(snapshot);
+    return this.recentTabs.find((id) => id !== active && existing.has(id)) ?? null;
+  }
+
+  async closingReview(command: Command): Promise<boolean> {
+    // 리로드 후 한 번도 다시 열지 않은 비활성 Changes 탭에도 코멘트가 남아 있을 수 있다.
+    if (!this.reviews) {
+      try {
+        if (sessionStorage.getItem(REVIEW_DRAFT_KEY) === null) return false;
+      } catch (error) {
+        console.warn("[mast] could not check for local reviews", error);
+        return false;
+      }
+      const { ChangesSessions } = await import("../changes/sessions");
+      this.reviews ??= new ChangesSessions();
+    }
+    return this.reviews.closingReview(command, this.lastSnapshot);
+  }
+
+  togglePaneMaximize(): boolean {
+    const snapshot = this.lastSnapshot;
+    if (!snapshot || this.activeDrags.size) return false;
+    const ws = activeWorkspace(snapshot);
+    if (!ws || ws.layout.type === "leaf") return false;
+    if (this.maximized) {
+      this.restoreLayout();
+    } else {
+      const pane = ws.activePane;
+      const restore = document.createElement("button");
+      restore.type = "button";
+      restore.className = "pane-restore";
+      restore.textContent = "Restore";
+      restore.title = IS_MAC ? "Restore panes (⌘⇧Enter)" : "Restore panes (Alt+Shift+Z)";
+      restore.addEventListener("click", () => {
+        this.togglePaneMaximize();
+        this.requestFocus({ kind: "pane", pane });
+      });
+      this.maximized = { pane, rects: this.paneRects(), restore };
+      this.paneViews.get(pane)?.root.querySelector(".pane-header")?.append(restore);
+      this.rootEl.classList.add("pane-maximized");
+    }
+    this.render(snapshot);
+    return true;
+  }
+
+  private restoreLayout(): void {
+    this.maximized?.restore.remove();
+    this.maximized = null;
+    this.rootEl.classList.remove("pane-maximized");
   }
 
   /** 활성 pane 에 보이는 터미널의 찾기 줄을 연다·닫는다 (Alt+Shift+F · ⌘F). 보이는 탭이 터미널이 아니면
@@ -357,6 +439,7 @@ export class WorkspaceView {
       return this.focusTarget({ kind: "pane", pane: ws.activePane });
     }
     if (req.kind === "pane") {
+      if (this.maximized && this.maximized.pane !== req.pane) return null;
       const paneView = this.paneViews.get(req.pane);
       const shown = paneView?.shownTab ?? null;
       if (shown === null) return null;
@@ -365,7 +448,7 @@ export class WorkspaceView {
     const view = this.views.get(req.tab) ?? this.viewerViews.get(req.tab);
     if (view === undefined) return null;
     for (const paneView of this.paneViews.values()) {
-      if (paneView.shownTab === req.tab) return view;
+      if (paneView.shownTab === req.tab && (!this.maximized || this.maximized.pane === paneView.paneId)) return view;
     }
     return null;
   }
@@ -464,8 +547,12 @@ export class WorkspaceView {
             new MarkdownView(host, target.tab, target.pane, distro, kind, this.dispatch);
         }
         case "changesViewer": {
-          const { ChangesView } = await import("../changes/changes-view");
-          return (host, kind) => new ChangesView(host, target.tab, distro, kind);
+          const { ChangesView, ChangesSessions } = await import("../changes/changes-view");
+          return (host, kind) => {
+            this.reviews ??= new ChangesSessions();
+            const session = this.reviews.forTab(target.tab);
+            return new ChangesView(host, target.tab, distro, kind, session, ws?.rootPath);
+          };
         }
         case "imageViewer": {
           const { ImageView } = await import("../viewers/image/view");
@@ -518,6 +605,7 @@ export class WorkspaceView {
           this.dispatch,
           this.registry,
           this.viewerRegistry,
+          (via, target) => { this.crossPaneClick = { via, target }; },
         );
         this.paneViews.set(tree.pane, view);
       }
@@ -589,7 +677,7 @@ export class WorkspaceView {
       view.update(
         pane,
         id === ws.activePane,
-        visibleByPane.get(id) ?? null,
+        this.maximized && id !== ws.activePane ? null : visibleByPane.get(id) ?? null,
         viewerByPane.get(id) ?? null,
       );
     }

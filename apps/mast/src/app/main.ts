@@ -49,6 +49,7 @@ import { applyWindowsShellSettings, isPowerShellMode } from "../shared/windows-s
 import { applyThemeMarker } from "../shared/theme";
 import { openPairingDialog } from "../features/pairing/dialog";
 import { Sidebar } from "../features/workspace/sidebar";
+import type { Inbox } from "../features/notifications/inbox";
 import { Store } from "./store";
 import { SwitchTracer } from "../features/workspace/switch-trace";
 import type { SwitchReport } from "../features/workspace/switch-trace";
@@ -134,7 +135,24 @@ class App {
       hasContent: (workspace) => this.notepadHasContent(workspace),
       afterClosed: (workspace) => this.notepadAfterClosed(workspace),
     },
+    () => this.toggleInbox(),
   );
+  private readonly navigation: NavigationContext = {
+    getSnapshot: () => this.store.snapshot,
+    paneRects: () => this.wsView.paneRects(),
+    dispatchUI: (command) => this.dispatchUI(command),
+    createWorkspaceHere: () => this.createWorkspaceHere(),
+    renameWorkspace: () => this.sidebar.beginRename(),
+    closeWorkspace: () => void this.sidebar.closeActive(),
+    toggleNotepad: () => this.toggleNotepad(),
+    toggleShortcutHelp: () => this.toggleShortcutHelp(),
+    toggleTerminalSearch: () => this.wsView.toggleActiveTerminalSearch(),
+    toggleInbox: () => this.toggleInbox(),
+    isInboxOpen: () => this.inbox !== null,
+    togglePaneMaximize: () => this.wsView.togglePaneMaximize(),
+    lastUsedTab: () => this.wsView.lastUsedTab(),
+    showNotice: (text) => this.flashInfo(text),
+  };
 
   // WSL 준비 안내 배너 — 상태 판정은 백엔드 진단(`get_wsl_status`)이 하고 여기는
   // 문구·버튼만 그린다 (features/wsl/*).
@@ -161,6 +179,8 @@ class App {
   });
 
   private agentStatuses: Map<TabId, AgentStatus> | null = null;
+  private readonly waitingSince = new Map<TabId, number>();
+  private inbox: Inbox | null = null;
 
   private windowFocused = true;
 
@@ -279,20 +299,8 @@ class App {
       console.error("get_reset_enabled failed", err);
       this.showError(formatCommandError(err));
     }
-    const navigation: NavigationContext = {
-      getSnapshot: () => this.store.snapshot,
-      paneRects: () => this.wsView.paneRects(),
-      dispatchUI: (command) => this.dispatchUI(command),
-      createWorkspaceHere: () => this.createWorkspaceHere(),
-      renameWorkspace: () => this.sidebar.beginRename(),
-      closeWorkspace: () => void this.sidebar.closeActive(),
-      toggleNotepad: () => this.toggleNotepad(),
-      toggleShortcutHelp: () => this.toggleShortcutHelp(),
-      toggleTerminalSearch: () => this.wsView.toggleActiveTerminalSearch(),
-      showNotice: (text) => this.flashInfo(text),
-    };
     this.installWindowFocus();
-    this.installToastActivation(navigation);
+    this.installToastActivation();
     if (IS_MAC) this.installFileDrop();
     await closeGuard;
 
@@ -300,7 +308,7 @@ class App {
       console.error("window visibility listen failed", err);
     });
     this.initWslNotice();
-    installNavKeys(navigation);
+    installNavKeys(this.navigation);
 
     try {
       const settings = await getUiSettings();
@@ -392,12 +400,32 @@ class App {
   }
 
   // 토스트를 누르면 Rust 가 창을 앞으로 가져온 뒤 탭 ID 를 보낸다. 옮기고 포커스를 주는 일은 `handleNotificationClick` 이다.
-  private installToastActivation(navigation: NavigationContext): void {
+  private installToastActivation(): void {
     onToastActivated((tab) => {
-      void handleNotificationClick(navigation, tab, (req) => this.wsView.requestFocus(req));
+      this.inbox?.close();
+      this.jumpToTab(tab);
     }).catch((err: unknown) => {
       console.error("toast activation listen failed", err);
     });
+  }
+
+  private jumpToTab(tab: TabId): void {
+    void handleNotificationClick(this.navigation, tab, (req) => this.wsView.requestFocus(req));
+  }
+
+  private toggleInbox(): void {
+    void import("../features/notifications/inbox").then(({ Inbox }) => {
+      if (this.inbox) return this.inbox.close();
+      const snapshot = this.store.snapshot;
+      if (!snapshot) return;
+      this.inbox = new Inbox(snapshot, this.waitingSince, (tab) => {
+        this.inbox = null;
+        if (tab !== undefined) this.jumpToTab(tab);
+        else if (document.activeElement === document.body || document.activeElement?.matches(".sidebar-inbox")) {
+          this.focusActivePane();
+        }
+      });
+    }).catch((err: unknown) => this.showError(formatCommandError(err)));
   }
 
   private installWindowFocus(): void {
@@ -528,7 +556,9 @@ class App {
   private async dispatchUI(cmd: Command): Promise<CommandOutput | null> {
     let traceToken: number | null = null;
     try {
-      const closingDrafts = closingMarkdownDrafts(cmd, this.store.snapshot);
+      const closing = cmd.type === "closeTab" || cmd.type === "closePane" || cmd.type === "closeWorkspace";
+      const closingDrafts = closing ? closingMarkdownDrafts(cmd, this.store.snapshot) : [];
+      if (closing && await this.wsView.closingReview(cmd) && !(await confirmAction("Close and discard local review comments?"))) return null;
       if (closingDrafts.length > 0 && !(await confirmAction("Close and discard unsaved Markdown edits?"))) return null;
       // 전환 계측은 개발 빌드(`npm run tauri dev`)에서만 켠다. begin 이 없으면 tracer 의
       // 나머지 호출은 모두 no-op 이다.
@@ -620,6 +650,7 @@ class App {
     if (emptyBrowser) emptyBrowser.hidden = snapshot.state.workspaces.length > 0;
     this.tracer.markSnapshot(snapshot.state.activeWorkspace, performance.now());
     this.notifyNeedsInput(snapshot);
+    this.inbox?.update(snapshot);
     this.sidebar.render(snapshot);
     this.wsView.render(snapshot);
     if (this.lifecycle !== null) {
@@ -645,6 +676,10 @@ class App {
       snapshot.state.workspaces,
     );
     this.agentStatuses = next;
+    for (const id of this.waitingSince.keys()) {
+      if (next.get(id) !== "needsInput") this.waitingSince.delete(id);
+    }
+    for (const { tabId } of onsets) this.waitingSince.set(tabId, Date.now());
     const targets = needsInputToastTargets(
       onsets,
       snapshot.state.activeWorkspace,

@@ -1,5 +1,5 @@
 """powershell-integration.ps1 의 resume 힌트·자동 재실행을 Windows PowerShell 5.1 로 실행해 본다
-(CI windows-gates). 앱(host.rs)처럼 네 리터럴 뒤에 주석·빈 줄을 뺀 본문을 붙여 -EncodedCommand 로 넘긴다.
+(CI windows-gates). 명령줄 길이 제한을 피하려고 본문은 파일에서 읽어 같은 스코프에서 실행한다.
 프로필 폴더와 PATH 는 스크립트 앞에서 임시 값으로 바꿔 실제 사용자 상태와 설치된 agy 가 섞이지 않게 한다."""
 import base64
 import os
@@ -19,12 +19,6 @@ SYSTEM_PATH = rf"{SYSTEM_ROOT}\System32;{SYSTEM_ROOT}\System32\WindowsPowerShell
 FAKE_AGY = '@>>"%USERPROFILE%\\agent-log" echo %* gen=%MAST_PROMPT_GEN%\r\n'
 TOKEN = "c18e460e-c48b-4597-b22c-3d777e0dbf67"
 HINT = f"agy --conversation {TOKEN}"
-
-
-def integration_body():
-    """host.rs 의 powershell_integration_body 와 같다: 줄 전체가 주석인 줄과 빈 줄을 뺀다."""
-    lines = INTEGRATION.read_text(encoding="utf-8").splitlines()
-    return "".join(line + "\n" for line in lines if line.strip() and not line.lstrip().startswith("#"))
 
 
 def literal(value):
@@ -72,7 +66,8 @@ class ResumeIntegration(unittest.TestCase):
             "$MastCwd = ''",
             f"$MastAutoResume = {literal(auto)}",
         ]
-        script = "\n".join(head) + "\n" + integration_body() + tail + "\n"
+        body = f". ([ScriptBlock]::Create([IO.File]::ReadAllText({literal(win(INTEGRATION))})))"
+        script = "\n".join([*head, body, tail, ""])
         encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],

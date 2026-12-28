@@ -1,6 +1,9 @@
 //! `SessionHost` 구현 — Dispatcher 의 PTY 부수효과 포트를 `SessionManager` 위에
 //! 실현한다. `dispatch` 가 Dispatcher lock 아래에서 호출하므로(스폰 포함) 여기서 Dispatcher lock 을 다시 잡는 코드는 금지다.
 
+#[cfg(windows)]
+mod release;
+
 use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -241,8 +244,8 @@ const POWERSHELL_INTEGRATION: &str = include_str!("../../../../scripts/win/power
 /// 들어가 한 글자가 약 2.7자를 차지하므로, 주석까지 실으면 작업 폴더에 남는 길이가 크게 줄어든다
 /// ([`WINDOWS_COMMAND_LINE_LIMIT`]). 스크립트에는 here-string 이나 블록 주석이 없어 줄 단위로 빼도 뜻이 같다.
 #[cfg(windows)]
-fn powershell_integration_body() -> String {
-    POWERSHELL_INTEGRATION
+fn powershell_integration_body(source: &str) -> String {
+    source
         .lines()
         .filter(|line| {
             let code = line.trim_start();
@@ -274,7 +277,7 @@ fn powershell_spawn_spec(
         ps_literal(bin_dir),
         ps_literal(cwd),
         ps_literal(if auto_resume { "1" } else { "" }),
-        powershell_integration_body(),
+        powershell_integration_body(POWERSHELL_INTEGRATION),
     );
     let args = vec![
         "-NoLogo".to_string(),
@@ -608,7 +611,7 @@ fn release_tab_files(tabs: &[TabId], distro: Option<&str>) {
     // 콘솔 창 억제 — boot.rs·commands.rs 의 wsl.exe 호출과 같은 플래그다.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let script = release_script(tabs);
+    let script = release::release_script(tabs.iter().map(|tab| tab.0));
     let distro = resolve_distro(distro.map(str::to_string));
     let count = tabs.len();
     let spawned = std::thread::Builder::new()
@@ -638,28 +641,6 @@ fn release_tab_files(tabs: &[TabId], distro: Option<&str>) {
     if let Err(err) = spawned {
         winlog!("could not start the release thread for {count} closed tab(s): {err}");
     }
-}
-
-/// 삭제 스크립트 본문. 탭 하나가 남기는 파일은 탭별 `HISTFILE`(`tab-<id>`, `zsh-tab-<id>`), 셸 프롬프트 세대(`prompt/tab-<id>`), resume 힌트, 에이전트 훅
-/// 디스패처의 상태·lock·진단 파일(`~/.mast/agent-hooks/`), 그리고 쓰다 죽은 프로세스가 남긴
-/// 임시 파일(`<파일>.tmp.<pid>`)이다.
-///
-/// 탭 id 는 10진수 `u64` 라 셸 메타문자가 될 수 없다 — 그대로 박아도 안전하다.
-/// `.tmp.*` 만 따옴표 밖에 두어 glob 이 살아 있고, 매치가 없으면 그 리터럴이 그대로
-/// 남는데 `rm -f` 는 없는 파일에 침묵한다 (그래서 없는 파일도 조용히 지나간다).
-#[cfg(windows)]
-fn release_script(tabs: &[TabId]) -> String {
-    let mut script = String::from("rm -f --");
-    for tab in tabs {
-        let id = tab.0;
-        script.push_str(&format!(
-            r#" "$HOME/.mast/history/tab-{id}" "$HOME/.mast/history/zsh-tab-{id}" "$HOME/.mast/prompt/tab-{id}" "$HOME/.mast/resume/tab-{id}" "$HOME/.mast/resume/tab-{id}".tmp.*"#
-        ));
-        script.push_str(&format!(
-            r#" "$HOME/.mast/agent-hooks/tab-{id}.json" "$HOME/.mast/agent-hooks/tab-{id}.lock" "$HOME/.mast/agent-hooks/tab-{id}.diag" "$HOME/.mast/agent-hooks/tab-{id}.json".tmp.* "$HOME/.mast/agent-hooks/tab-{id}.diag".tmp.*"#
-        ));
-    }
-    script
 }
 
 /// PowerShell 탭이 `%USERPROFILE%\.mast` 아래에 남기는 파일을 지운다. 로컬 디스크지만 호출이 Dispatcher lock
@@ -863,29 +844,6 @@ mod tests {
         assert!(!spec.args[spec.args.len() - 5].contains(cwd));
     }
 
-    /// 닫힌 탭 정리 스크립트 — 탭마다 history·resume·에이전트 훅 파일과 그 임시 파일을 지우고,
-    /// 여러 탭이 한 번의 `rm` 으로 들어간다 (SessionHost::release_tabs 의 배치 계약).
-    /// 닫힌 탭 정리 스크립트는 통짜로 비교한다 — 짧고 거의 변하지 않는 데다, 여기서
-    /// 틀리면 남의 파일을 지우거나 아무것도 못 지운다. `$HOME` 이 따옴표 안에서
-    /// **셸이 펼칠** 형태로 남아 있는지, glob 이 임시 파일 자리에만 있는지(탭 id 를
-    /// 접두사로 쓸어 담으면 탭 1 을 지울 때 탭 12·13 이 함께 사라진다), 탭 둘이 `rm`
-    /// 하나로 묶이는지가 한 번에 걸린다.
-    #[test]
-    fn release_script_removes_every_per_tab_file_in_one_rm() {
-        assert_eq!(
-            release_script(&[TabId(7), TabId(12)]),
-            concat!(
-                r#"rm -f --"#,
-                r#" "$HOME/.mast/history/tab-7" "$HOME/.mast/history/zsh-tab-7" "$HOME/.mast/prompt/tab-7" "$HOME/.mast/resume/tab-7" "$HOME/.mast/resume/tab-7".tmp.*"#,
-                r#" "$HOME/.mast/agent-hooks/tab-7.json" "$HOME/.mast/agent-hooks/tab-7.lock" "$HOME/.mast/agent-hooks/tab-7.diag""#,
-                r#" "$HOME/.mast/agent-hooks/tab-7.json".tmp.* "$HOME/.mast/agent-hooks/tab-7.diag".tmp.*"#,
-                r#" "$HOME/.mast/history/tab-12" "$HOME/.mast/history/zsh-tab-12" "$HOME/.mast/prompt/tab-12" "$HOME/.mast/resume/tab-12" "$HOME/.mast/resume/tab-12".tmp.*"#,
-                r#" "$HOME/.mast/agent-hooks/tab-12.json" "$HOME/.mast/agent-hooks/tab-12.lock" "$HOME/.mast/agent-hooks/tab-12.diag""#,
-                r#" "$HOME/.mast/agent-hooks/tab-12.json".tmp.* "$HOME/.mast/agent-hooks/tab-12.diag".tmp.*"#,
-            )
-        );
-    }
-
     /// PowerShell 탭 명령을 테스트가 다시 풀어 본다: base64 → UTF-16LE → 스크립트 본문.
     fn decode_powershell_command(args: &[String]) -> String {
         use base64::Engine as _;
@@ -940,21 +898,16 @@ mod tests {
         let expected_head =
             "$MastTab = '7'\n$MastBin = 'C:\\Apps\\mast\\bin'\n$MastCwd = 'C:\\proj'\n$MastAutoResume = ''\n";
         assert!(script.starts_with(expected_head), "{script}");
-        assert!(script.ends_with(&powershell_integration_body()));
+        assert_eq!(&script[expected_head.len()..], powershell_integration_body(POWERSHELL_INTEGRATION));
     }
 
-    /// 명령줄에는 주석과 빈 줄을 뺀 본문만 실리고, 코드 줄은 순서와 들여쓰기까지 그대로다.
     #[test]
     fn powershell_script_drops_only_comment_and_blank_lines() {
-        let body = powershell_integration_body();
-        let source_code: Vec<&str> = POWERSHELL_INTEGRATION
-            .lines()
-            .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
-            .collect();
-        assert_eq!(body.lines().collect::<Vec<_>>(), source_code);
-        assert!(body.ends_with('\n'));
-        assert!(body.contains("function global:prompt {"));
-        assert!(body.trim_end().ends_with("MastResumeAtStart"));
+        let source = "# header\r\n  # comment\r\n\r\n  \t\n  $tag = '#42'\nWrite-Output $tag # keep";
+        assert_eq!(
+            powershell_integration_body(source),
+            "  $tag = '#42'\nWrite-Output $tag # keep\n"
+        );
     }
 
     /// 드라이브 경로가 아닌 작업 폴더(WSL 경로·모드 전환 잔여물)는 넘기지 않고, 탭 id 가 없으면 빈 값이다.

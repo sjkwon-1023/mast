@@ -515,16 +515,19 @@ mod tests {
     }
 
     #[test]
-    fn agy_asset_is_embedded_with_the_shared_payload() {
-        let agy_assets: Vec<_> = ASSETS
-            .iter()
-            .filter(|(destination, _)| *destination == "bin/mast-agy-hook.sh")
-            .collect();
-        assert_eq!(agy_assets.len(), 1);
-        assert_eq!(
-            agy_assets[0].1,
-            include_str!("../../../../../scripts/wsl/mast-agy-hook.sh")
-        );
+    fn shared_scripts_are_bundled_once_at_their_installed_paths() {
+        for (path, expected) in [
+            ("bin/mast-agy-hook.sh", include_str!("../../../../../scripts/wsl/mast-agy-hook.sh")),
+            ("bin/mast-presentation.py", include_str!("../../../../../scripts/wsl/mast-presentation.py")),
+            ("bin/codex", include_str!("../../../../../scripts/wsl/mast-codex.sh")),
+        ] {
+            let contents: Vec<_> = ASSETS
+                .iter()
+                .filter(|(destination, _)| *destination == path)
+                .map(|(_, content)| *content)
+                .collect();
+            assert_eq!(contents, [expected], "{path}");
+        }
     }
 }
 

@@ -209,6 +209,13 @@ describe("TabView first frame", () => {
     };
   }
 
+  it("일반 터미널의 출력이 5,000행을 넘으면 현재 화면을 포함한 최근 5,000행만 보여 준다", async () => {
+    const rows = Array.from({ length: 5_001 }, (_, i) => String(i));
+    const mounted = await mount(rows.join("\r\n"));
+    const pre = mounted.root.querySelector("pre.screen-pre") as HTMLPreElement;
+    expect(pre.textContent).toBe(rows.slice(1).join("\n"));
+  });
+
   it("renders the snapshot as text, enables input, and sends bracketed text then CR", async () => {
     const mounted = await mount(SCREEN);
     const textarea = mounted.root.querySelector("textarea") as HTMLTextAreaElement;

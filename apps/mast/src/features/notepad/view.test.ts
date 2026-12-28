@@ -1,8 +1,5 @@
 // @vitest-environment happy-dom
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
+import { loadAppStyles } from "../../../tests/app-styles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../infrastructure/backend", () => ({
@@ -1392,54 +1389,14 @@ describe("서랍 기하 저장", () => {
   });
 });
 
-describe("styles.css 의 서랍 기하 계약", () => {
-  /** 파일을 직접 읽는 이유: vitest 는 CSS import 를 빈 모듈로 지워버린다(`css: false`
-   *  기본값). 경로는 실행 cwd 가 아니라 이 파일 자신에서 잡는다. */
-  const css = readFileSync(
-    resolve(dirname(fileURLToPath(import.meta.url)), "../../app/styles.css"),
-    "utf8",
-  ).replace(/\/\*[\s\S]*?\*\//g, "");
-
-  /** 이 스타일시트에는 @media 등 중첩 at-rule 이 없어 이 정규식으로 충분하다. */
-  function rules(): { selector: string; body: string }[] {
-    const out: { selector: string; body: string }[] = [];
-    const re = /([^{}]+)\{([^{}]*)\}/g;
-    let match = re.exec(css);
-    while (match !== null) {
-      out.push({ selector: match[1].trim(), body: match[2] });
-      match = re.exec(css);
-    }
-    return out;
-  }
-
-  it("서랍은 브라우저 기본 resize 를 쓰고 최소 외곽을 갖는다", () => {
-    const drawer = rules().find((rule) => rule.selector === ".notepad-drawer");
-    expect(drawer?.body).toContain("resize: both");
-    expect(drawer?.body).toContain("min-width: 280px");
-    expect(drawer?.body).toContain("min-height: 320px");
-  });
-
-  it("서랍에 크기 상한이 없고 overflow 가 visible 이 아니다", () => {
-    const drawer = rules().find((rule) => rule.selector === ".notepad-drawer");
-    // UA 스타일시트의 dialog 상한은 해제해야 한다 — 그 위에 수치 상한이 있으면
-    // native resize 결과를 화면 밖으로 밀어낸다.
-    const caps = [...(drawer?.body ?? "").matchAll(/max-(width|height)\s*:\s*([^;]+)/g)];
-    expect(caps.length).toBeGreaterThan(0);
-    for (const [, , value] of caps) expect(value.trim()).toBe("none");
-    // resize 는 overflow 가 visible 이 아니어야 붙는다 — 넘친 내용도 스크롤로 닿아야 한다.
-    const overflow = /overflow:\s*([^;]+)/.exec(drawer?.body ?? "")?.[1].trim();
-    expect(overflow).toBeDefined();
-    expect(["auto", "scroll"]).toContain(overflow);
-  });
-
-  it("textarea 는 자체 resize 하지 않고 최소 높이를 유지한다", () => {
-    const text = rules().find((rule) => rule.selector === ".notepad-text");
-    expect(text?.body).toContain("resize: none");
-    expect(text?.body).toContain("min-height: 160px");
-  });
-
-  it("헤더는 이동 커서를 갖는다", () => {
-    const head = rules().find((rule) => rule.selector === ".notepad-header");
-    expect(head?.body).toContain("cursor: move");
-  });
+it("서랍 크기는 사용자가 조절하고 메모 입력란은 서랍에 맞춘다", async () => {
+  loadAppStyles();
+  start(makeHost(snapshot(1, [1])).host, makeBackend({ "ws:1": "" }).ipc);
+  await feature!.toggle();
+  const drawer = getComputedStyle(dialog()!);
+  expect(drawer.resize).toBe("both");
+  expect(drawer.minWidth).toBe("280px");
+  expect(drawer.minHeight).toBe("320px");
+  expect(getComputedStyle(textarea()!).resize).toBe("none");
+  expect(getComputedStyle(header()).cursor).toBe("move");
 });

@@ -4,6 +4,7 @@
   "diffBytes": 524288,
   "status": {
     "root": "/home/user/code/project/main",
+    "branch": "main",
     "unborn": false,
     "entries": [
       {

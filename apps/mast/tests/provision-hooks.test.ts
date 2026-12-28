@@ -46,6 +46,8 @@ import {
 
 // merge 헬퍼와 agy 훅은 WSL 쪽 python3·bash 로 돈다. Windows 러너에는 그 환경이 없어 건너뛰고,
 // 그 밖의 OS 에서 도구가 없으면 skip 이 아니라 실패로 드러낸다.
+import { installedScript } from "./setup-script";
+
 const onWindows = process.platform === "win32";
 const onLinux = process.platform === "linux";
 const pythonSuite = onWindows ? describe.skip : describe;
@@ -77,7 +79,6 @@ if (onLinux) {
 const testDir = dirname(fileURLToPath(import.meta.url));
 const HELPER = resolve(testDir, "../../../scripts/wsl/mast-hooks-merge.py");
 const AGY_HOOK = resolve(testDir, "../../../scripts/wsl/mast-agy-hook.sh");
-const provisionSource = readFileSync(resolve(testDir, "../src-tauri/src/provision.rs"), "utf8");
 
 const ROOT = mkdtempSync(join(tmpdir(), "mast provision hooks-"));
 const readOnlyDirs: string[] = [];
@@ -592,10 +593,6 @@ pythonSuite("mast-hooks-merge.py", () => {
   }
 
   describe("claude", () => {
-    it("pins NOTIFY_CMD to the literal provision.rs writes", () => {
-      expect(provisionSource).toContain(`NOTIFY_CMD='${NOTIFY_CMD}'`);
-    });
-
     it("creates settings.json with every row when none exists", () => {
       const home = new Home();
       const settings = home.path(".claude", "settings.json");
@@ -1469,15 +1466,6 @@ pythonSuite("mast-hooks-merge.py", () => {
   });
 });
 
-function extractNotifyScript(source: string): string {
-  const start = "cat > \"$NOTIFY.tmp\" <<'MAST_NOTIFY_EOF'\n";
-  const end = "\nMAST_NOTIFY_EOF\n";
-  const begin = source.indexOf(start);
-  const finish = source.indexOf(end, begin + start.length);
-  if (begin < 0 || finish < 0) throw new Error("mast-notify.sh heredoc disappeared from provision.rs");
-  return `${source.slice(begin + start.length, finish)}\n`;
-}
-
 type HookRun = { status: number | null; stdout: string; stderr: string };
 
 const IN_TAB = { MAST_TAB: "7" };
@@ -1700,7 +1688,7 @@ linuxSuite("mast-agy-hook.sh", () => {
 
   it("reaches the terminal through the real mast-notify.sh without writing a resume hint", () => {
     const home = new AgyHookHome();
-    const notify = home.write(home.path(".mast", "bin", "mast-notify.sh"), extractNotifyScript(provisionSource));
+    const notify = home.write(home.path(".mast", "bin", "mast-notify.sh"), installedScript("mast-notify.sh"));
     chmodSync(notify, 0o755);
     const payload = home.write(join(home.root, "payload.json"), stopPayload("All tests pass; shipped\nmore"));
     // script 가 새 pty 를 만들어 준다. /dev/tty 로 가는 OSC 와 훅의 stdout 이 그 pty 출력으로 함께 잡히고,
@@ -1810,7 +1798,7 @@ linuxSuite("mast-agy-hook.sh", () => {
 
     it("keeps its own hint after the real mast-notify.sh runs, since notify gets no stdin", () => {
       const home = new AgyHookHome();
-      const notify = home.write(home.path(".mast", "bin", "mast-notify.sh"), extractNotifyScript(provisionSource));
+      const notify = home.write(home.path(".mast", "bin", "mast-notify.sh"), installedScript("mast-notify.sh"));
       chmodSync(notify, 0o755);
       const payload = home.write(join(home.root, "payload.json"), invocationPayload({ hookEventName: "Stop" }));
       const result = spawnSync(
@@ -1836,7 +1824,7 @@ linuxSuite("mast-notify.sh resume hint generation", () => {
   // 실제 스크립트에 Claude 훅 입력을 넣고, 쓰인 힌트 파일을 줄 단위로 돌려준다.
   function hintLinesAfterHook(generation: string | undefined): string[] {
     const home = new Home();
-    const notify = home.write(home.path(".mast", "bin", "mast-notify.sh"), extractNotifyScript(provisionSource));
+    const notify = home.write(home.path(".mast", "bin", "mast-notify.sh"), installedScript("mast-notify.sh"));
     chmodSync(notify, 0o755);
     const result = spawnSync(tools.bash, [notify, "mast:idle", "done"], {
       env: home.env({ MAST_TAB: "6", ...(generation === undefined ? {} : { MAST_PROMPT_GEN: generation }) }),

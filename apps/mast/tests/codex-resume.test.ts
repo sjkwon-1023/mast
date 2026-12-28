@@ -18,6 +18,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { installedScript } from "./setup-script";
+
 const onLinux = process.platform === "linux";
 const integration = onLinux ? describe : describe.skip;
 
@@ -51,19 +53,9 @@ if (onLinux) {
 }
 
 const sourceDir = dirname(fileURLToPath(import.meta.url));
-const provisionSource = readFileSync(join(sourceDir, "../src-tauri/src/provision.rs"), "utf8");
 const launchScript = readFileSync(join(sourceDir, "../../../scripts/wsl/launch.sh"), "utf8");
 
-function extractCodexHook(source: string): string {
-  const start = "cat > \"$CODEX_NOTIFY.tmp\" <<'MAST_CODEX_NOTIFY_EOF'\n";
-  const end = "\nMAST_CODEX_NOTIFY_EOF";
-  const begin = source.indexOf(start);
-  const finish = source.indexOf(end, begin + start.length);
-  if (begin < 0 || finish < 0) throw new Error("mast-codex-notify.sh heredoc disappeared");
-  return source.slice(begin + start.length, finish);
-}
-
-const codexHook = extractCodexHook(provisionSource);
+let codexHook: string | undefined;
 
 // 로그인 셸 자리에 세우는 bash 스텁: 래퍼가 넘긴 환경을 보고하고 탭 history 를 한 번 읽어 보여 준다.
 // 래퍼는 $SHELL 이 basename bash 인 절대경로 실행 파일일 때만 그것을 띄우므로 스텁은 bin/bash 다.
@@ -103,7 +95,7 @@ class Harness {
       "",
     ].join("\n");
     writeFileSync(join(this.home, ".mast", "bin", "mast-notify.sh"), stub, { mode: 0o700 });
-    writeFileSync(this.hookPath, codexHook, { mode: 0o700 });
+    writeFileSync(this.hookPath, codexHook ??= installedScript("mast-codex-notify.sh"), { mode: 0o700 });
     chmodSync(this.hookPath, 0o700);
   }
 

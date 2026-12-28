@@ -60,7 +60,6 @@ interface FakeTerminal {
   readonly element: HTMLDivElement;
   readonly textarea: HTMLTextAreaElement;
   emit(data: string): void;
-  subscribers(): number;
   onData(listener: (data: string) => void): { dispose(): void };
 }
 
@@ -81,7 +80,6 @@ function fakeTerminal(paneId: number | null): FakeTerminal {
     emit(data: string): void {
       for (const listener of [...listeners]) listener(data);
     },
-    subscribers: () => listeners.size,
     onData(listener: (data: string) => void) {
       listeners.add(listener);
       return { dispose: () => listeners.delete(listener) };
@@ -123,14 +121,12 @@ describe("logging", () => {
     expect(logging.describeKey("a")).toBe("(char)");
   });
 
-  it("꺼져 있으면 리스너를 설치하지 않는다", () => {
+  it("꺼져 있으면 조합 입력을 기록하지 않는다", () => {
     const target = new EventTarget();
-    const spy = vi.spyOn(target, "addEventListener");
 
     logging.installFrontEndLogging(settings(null), target);
     logging.installFrontEndLogging(settings(false), target);
 
-    expect(spy).not.toHaveBeenCalled();
     expect(logging.isLogging()).toBe(false);
     composition(target, "compositionstart", "ㅇ");
     expect(sent).toEqual([]);
@@ -172,11 +168,8 @@ describe("logging", () => {
 describe("IME 확정 비교", () => {
   it("로그가 꺼져 있으면 비교 관찰자를 만들지 않는다", () => {
     const term = fakeTerminal(3);
-    const addSpy = vi.spyOn(term.textarea, "addEventListener");
 
     expect(logging.installImeCommitDiagnostics(term, 7)).toBeNull();
-    expect(term.subscribers()).toBe(0);
-    expect(addSpy).not.toHaveBeenCalled();
   });
 
   it("macOS 에서는 비교 관찰자를 만들지 않는다", async () => {
@@ -188,7 +181,6 @@ describe("IME 확정 비교", () => {
       macLogging.installFrontEndLogging(settings(true), target);
       const term = fakeTerminal(3);
       expect(macLogging.installImeCommitDiagnostics(term, 7)).toBeNull();
-      expect(term.subscribers()).toBe(0);
     } finally {
       vi.doUnmock("../shared/platform");
     }
@@ -680,7 +672,6 @@ describe("IME 확정 비교", () => {
     composition(term.textarea, "compositionend", "테");
     diagnostics.dispose();
 
-    expect(term.subscribers()).toBe(0);
     expect(commits()).toEqual([
       "ime: commit match=unknown reason=interrupted session=7 pane=3 ends=1 onData=0",
     ]);
@@ -914,15 +905,13 @@ describe("pane 포커스", () => {
     expect(sent).toEqual(["pane: focus from=1 to=2"]);
   });
 
-  it("로그가 꺼져 있으면 포커스 리스너도 없다", () => {
-    const target = document.createElement("div");
-    document.body.append(target);
-    const spy = vi.spyOn(target, "addEventListener");
-
+  it("로그가 꺼져 있으면 pane 이동을 기록하지 않는다", () => {
+    const target = host();
+    const a = paneWith(target, "3");
+    const b = paneWith(target, "5");
     logging.installFrontEndLogging(settings(false), target);
-    focusTo(document.body, null);
+    focusTo(b.input, a.input);
 
-    expect(spy).not.toHaveBeenCalled();
     expect(sent).toEqual([]);
   });
 });

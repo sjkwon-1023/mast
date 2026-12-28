@@ -58,12 +58,13 @@ export function detectNeedsInputOnset(
   const next = new Map<TabId, AgentStatus>();
   const onsets: TabOnset[] = [];
   for (const ws of workspaces) {
-    for (const tab of tabsOf(ws)) {
-      next.set(tab.id, tab.agentStatus);
-      if (prev === null) continue;
-      if (tab.agentStatus !== "needsInput") continue;
-      if (prev.get(tab.id) === "needsInput") continue;
-      onsets.push({ workspaceId: ws.id, tabId: tab.id });
+    for (const pane of Object.values(ws.panes)) {
+      for (const tab of pane.tabs) {
+        next.set(tab.id, tab.agentStatus);
+        if (prev !== null && tab.agentStatus === "needsInput" && prev.get(tab.id) !== "needsInput") {
+          onsets.push({ workspaceId: ws.id, tabId: tab.id });
+        }
+      }
     }
   }
   return { onsets, next };
@@ -135,9 +136,11 @@ export function needsInputToasts(
   return toasts;
 }
 
-/** 대기 탭: 터미널이 running 이고 agentStatus 가 needsInput 인 탭. unread 여부와 무관하다. */
-function isWaitingTab(tab: Tab): boolean {
-  return tab.kind.type === "terminal" && tab.kind.status.type === "running" && tab.agentStatus === "needsInput";
+type WaitingTab = Tab & { agentStatus: "needsInput"; kind: { type: "terminal"; status: { type: "running" } } };
+
+/** 대기 여부는 unread와 무관하다. */
+export function isWaitingTab(tab: Tab): tab is WaitingTab {
+  return tab.agentStatus === "needsInput" && tab.kind.type === "terminal" && tab.kind.status.type === "running";
 }
 
 /** 다음 대기 탭 (순수) — `Alt+Shift+U` 가 연다.
